@@ -3,10 +3,13 @@ import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:life_log/common/layout/constrained_page.dart';
 import 'package:life_log/common/theme/app_motion.dart';
 import 'package:life_log/common/theme/app_semantic_colors.dart';
+import 'package:life_log/common/theme/app_status_colors.dart';
 import 'package:life_log/common/theme/theme_extensions.dart';
 import 'package:life_log/common/utils/formatters.dart';
 import 'package:life_log/common/widgets/app_card.dart';
 import 'package:life_log/common/widgets/app_pill.dart';
+import 'package:life_log/common/widgets/app_load_failure.dart';
+import 'package:life_log/common/widgets/app_form_feedback.dart';
 import 'package:life_log/common/widgets/app_section_header.dart';
 import 'package:life_log/core/di/service_locator.dart';
 import 'statistics_controller.dart';
@@ -67,60 +70,132 @@ class _MonthSelector extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return AppCard(
-      padding: EdgeInsets.symmetric(horizontal: 12.w, vertical: 12.h),
-      child: Row(
-        children: [
-          _MonthNavButton(
-            icon: Icons.chevron_left_rounded,
-            tooltip: "上个月",
-            onPressed: logic.previousMonth,
-            color: semantic.stats,
-          ),
-          Expanded(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  logic.selectedMonthLabel,
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
-                    height: 1.1,
+    final titleStyle = Theme.of(
+      context,
+    ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700, height: 1.1);
+    final title = Text(
+      logic.selectedMonthLabel,
+      textAlign: TextAlign.center,
+      style: titleStyle,
+    );
+    final previous = _MonthNavButton(
+      icon: Icons.chevron_left_rounded,
+      tooltip: '上个月',
+      onPressed: logic.previousMonth,
+      color: semantic.stats,
+    );
+    final next = _MonthNavButton(
+      icon: Icons.chevron_right_rounded,
+      tooltip: '下个月',
+      onPressed: logic.nextMonth,
+      color: semantic.stats,
+    );
+    final badge = AnimatedSwitcher(
+      duration: AppMotion.duration(context, AppMotion.fast),
+      child: logic.isCurrentMonth
+          ? AppPill(
+              key: const ValueKey('current-month-badge'),
+              label: '本月',
+              icon: Icons.today_rounded,
+              color: semantic.success,
+            )
+          : InkWell(
+              key: const ValueKey('back-to-current-month'),
+              onTap: logic.resetToCurrentMonth,
+              borderRadius: BorderRadius.circular(999),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
+                child: Center(
+                  widthFactor: 1,
+                  child: AppPill(
+                    label: '回到本月',
+                    icon: Icons.keyboard_return_rounded,
+                    color: semantic.work,
                   ),
                 ),
-                SizedBox(height: 6.h),
-                AnimatedSwitcher(
-                  duration: AppMotion.fast,
-                  child: logic.isCurrentMonth
-                      ? AppPill(
-                          key: const ValueKey("current-month-badge"),
-                          label: "本月",
-                          icon: Icons.today_rounded,
-                          color: semantic.success,
-                        )
-                      : InkWell(
-                          key: const ValueKey("back-to-current-month"),
-                          onTap: logic.resetToCurrentMonth,
-                          borderRadius: BorderRadius.circular(999),
-                          child: AppPill(
-                            label: "回到本月",
-                            icon: Icons.keyboard_return_rounded,
-                            color: semantic.work,
-                          ),
-                        ),
+              ),
+            ),
+    );
+    return AppCard(
+      padding: EdgeInsets.symmetric(horizontal: 12.w, vertical: 12.h),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final titleWidth = _textSize(
+            context,
+            logic.selectedMonthLabel,
+            titleStyle?.fontSize ?? 17,
+          ).width;
+          if (titleWidth > constraints.maxWidth - 112) {
+            return Column(
+              children: [
+                title,
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    previous,
+                    Expanded(child: Center(child: badge)),
+                    next,
+                  ],
                 ),
               ],
-            ),
-          ),
-          _MonthNavButton(
-            icon: Icons.chevron_right_rounded,
-            tooltip: "下个月",
-            onPressed: logic.nextMonth,
-            color: semantic.stats,
-          ),
-        ],
+            );
+          }
+          return Row(
+            children: [
+              previous,
+              Expanded(
+                child: Column(
+                  children: [title, const SizedBox(height: 6), badge],
+                ),
+              ),
+              next,
+            ],
+          );
+        },
       ),
+    );
+  }
+}
+
+class _SourceContent extends StatelessWidget {
+  final StatisticsController logic;
+  final StatisticsRefreshSource source;
+  final Widget child;
+
+  const _SourceContent({
+    required this.logic,
+    required this.source,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final label = switch (source) {
+      StatisticsRefreshSource.workLogs => '工时',
+      StatisticsRefreshSource.subscriptions => '订阅',
+      StatisticsRefreshSource.evidence => '凭证',
+      StatisticsRefreshSource.expenseRecords => '支出',
+    };
+    final status = logic.statusFor(source);
+    final cached = logic.hasDataFor(source);
+    return Column(
+      key: ValueKey('statistics-source-${source.name}'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (status == StatisticsSourceStatus.failed)
+          AppLoadFailure(
+            compact: true,
+            message: cached ? '$label数据暂未刷新，正在显示上次读取的数据。' : '$label数据读取失败，请重试。',
+            onRetry: () => logic.retrySource(source),
+          ),
+        if (status == StatisticsSourceStatus.loading ||
+            status == StatisticsSourceStatus.idle)
+          AppFormFeedback(
+            message: cached ? '正在刷新$label，当前显示上次读取的数据。' : '正在读取$label数据…',
+            isError: false,
+          ),
+        if (cached) child,
+      ],
     );
   }
 }
@@ -140,20 +215,21 @@ class _MonthNavButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = AppStatusColors.fromTint(Theme.of(context), color);
     return Tooltip(
       message: tooltip,
       child: InkWell(
         onTap: onPressed,
         borderRadius: BorderRadius.circular(16),
         child: Container(
-          width: 42.w,
-          height: 42.w,
+          width: 48,
+          height: 48,
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            color: color.withValues(alpha: 0.1),
+            color: colors.container,
             borderRadius: BorderRadius.circular(16),
           ),
-          child: Icon(icon, size: 24.sp, color: color),
+          child: Icon(icon, size: 24, color: colors.foreground),
         ),
       ),
     );
@@ -169,54 +245,69 @@ class _WorkDistribution extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AppCard(
-      child: Builder(
-        builder: (context) {
-          final totalDays = logic.workDays + logic.tripDays + logic.restDays;
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const AppSectionHeader(title: "工时概览"),
-              SizedBox(height: 16.h),
-              Row(
-                children: [
-                  Expanded(
-                    child: _CompactStat(
-                      label: "加班小时",
-                      value: logic.workHours.toStringAsFixed(1),
-                      icon: Icons.timelapse_rounded,
-                      color: semantic.work,
-                    ),
-                  ),
-                  SizedBox(width: 8.w),
-                  Expanded(
-                    child: _CompactStat(
-                      label: "工作天数",
-                      value: "${logic.workDays}",
-                      icon: Icons.work_history_rounded,
-                      color: semantic.success,
-                    ),
-                  ),
-                  SizedBox(width: 8.w),
-                  Expanded(
-                    child: _CompactStat(
-                      label: "出差天数",
-                      value: "${logic.tripDays}",
-                      icon: Icons.business_center_rounded,
-                      color: semantic.warning,
-                    ),
-                  ),
-                ],
-              ),
-              SizedBox(height: 16.h),
-              totalDays == 0
-                  ? const _EmptyPanel(message: "本月暂无工时记录")
-                  : _WorkCalendar(
-                      days: logic.dailyWorkStats,
-                      semantic: semantic,
-                    ),
-            ],
-          );
-        },
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const AppSectionHeader(title: "工时概览"),
+          const SizedBox(height: 16),
+          _SourceContent(
+            logic: logic,
+            source: StatisticsRefreshSource.workLogs,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final columns =
+                        MediaQuery.textScalerOf(context).scale(13) > 18 ? 1 : 3;
+                    final width =
+                        (constraints.maxWidth - 8 * (columns - 1)) / columns;
+                    return Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        SizedBox(
+                          width: width,
+                          child: _CompactStat(
+                            label: "加班小时",
+                            value: logic.workHours.toStringAsFixed(1),
+                            icon: Icons.timelapse_rounded,
+                            color: semantic.work,
+                          ),
+                        ),
+                        SizedBox(
+                          width: width,
+                          child: _CompactStat(
+                            label: "工作天数",
+                            value: "${logic.workDays}",
+                            icon: Icons.work_history_rounded,
+                            color: semantic.success,
+                          ),
+                        ),
+                        SizedBox(
+                          width: width,
+                          child: _CompactStat(
+                            label: "出差天数",
+                            value: "${logic.tripDays}",
+                            icon: Icons.business_center_rounded,
+                            color: semantic.warning,
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+                const SizedBox(height: 16),
+                !logic.dailyWorkStats.any((day) => day.hasAnyStatus)
+                    ? const _EmptyPanel(message: "本月暂无工时记录")
+                    : _WorkCalendar(
+                        days: logic.dailyWorkStats,
+                        semantic: semantic,
+                      ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -239,40 +330,70 @@ class _FinanceOverview extends StatelessWidget {
             children: [
               const AppSectionHeader(title: "财务概览"),
               SizedBox(height: 16.h),
-              _TotalCostHeader(
-                totalCost: totalCost,
-                yearlyCost: logic.yearSubCost,
-                semantic: semantic,
-              ),
+              if (logic.hasDataFor(StatisticsRefreshSource.subscriptions) &&
+                  logic.hasDataFor(StatisticsRefreshSource.expenseRecords))
+                _TotalCostHeader(
+                  totalCost: totalCost,
+                  yearlyCost: logic.yearSubCost,
+                  semantic: semantic,
+                ),
+              if (logic.hasDataFor(StatisticsRefreshSource.subscriptions) &&
+                  logic.hasDataFor(StatisticsRefreshSource.expenseRecords) &&
+                  (logic.statusFor(StatisticsRefreshSource.subscriptions) !=
+                          StatisticsSourceStatus.ready ||
+                      logic.statusFor(StatisticsRefreshSource.expenseRecords) !=
+                          StatisticsSourceStatus.ready))
+                const AppFormFeedback(
+                  message: '部分来源尚未刷新，支出估算包含上次读取的数据。',
+                  isError: false,
+                ),
               SizedBox(height: 14.h),
               _CostComposition(
+                logic: logic,
                 subscriptionCost: logic.selectedMonthSubCost,
                 expenseAmounts: logic.selectedMonthExpensesByCurrency,
                 estimateNote: logic.subscriptionEstimateNote,
                 semantic: semantic,
               ),
               SizedBox(height: 18.h),
-              _ReimbursementGroup(
-                title: "出差垫付",
-                stats: logic.tripReimbursement,
-                pendingColor: semantic.warning,
-                reimbursedColor: semantic.success,
-              ),
-              SizedBox(height: 14.h),
-              for (final group
-                  in logic.evidenceReimbursementsByCurrency.entries)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 14),
-                  child: _ReimbursementGroup(
-                    title: '凭证报销 · ${group.key}',
-                    currency: group.key,
-                    stats: group.value,
-                    pendingColor: semantic.warning,
-                    reimbursedColor: semantic.success,
-                  ),
+              if (logic.hasDataFor(StatisticsRefreshSource.workLogs) &&
+                  logic.statusFor(StatisticsRefreshSource.workLogs) !=
+                      StatisticsSourceStatus.ready)
+                const AppFormFeedback(
+                  message: '工时数据尚未刷新，出差垫付显示上次读取的数据。',
+                  isError: false,
                 ),
-              if (logic.evidenceReimbursementsByCurrency.isEmpty)
-                const _EmptyPanel(message: '本月暂无凭证报销金额'),
+              if (logic.hasDataFor(StatisticsRefreshSource.workLogs))
+                _ReimbursementGroup(
+                  title: "出差垫付",
+                  stats: logic.tripReimbursement,
+                  pendingColor: semantic.warning,
+                  reimbursedColor: semantic.success,
+                ),
+              SizedBox(height: 14.h),
+              _SourceContent(
+                logic: logic,
+                source: StatisticsRefreshSource.evidence,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final group
+                        in logic.evidenceReimbursementsByCurrency.entries)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 14),
+                        child: _ReimbursementGroup(
+                          title: '凭证报销 · ${group.key}',
+                          currency: group.key,
+                          stats: group.value,
+                          pendingColor: semantic.warning,
+                          reimbursedColor: semantic.success,
+                        ),
+                      ),
+                    if (logic.evidenceReimbursementsByCurrency.isEmpty)
+                      const _EmptyPanel(message: '本月暂无凭证报销金额'),
+                  ],
+                ),
+              ),
             ],
           );
         },
@@ -297,36 +418,48 @@ class _CompactStat extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textSecondary = Theme.of(context).colorScheme.onSurfaceVariant;
+    final colors = AppStatusColors.fromTint(Theme.of(context), color);
+    final valueText = Text(
+      value,
+      style: Theme.of(
+        context,
+      ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800, height: 1),
+    );
+    final labelText = Text(
+      label,
+      style: TextStyle(color: textSecondary, fontSize: 12.sp),
+    );
+    final iconWidget = Icon(icon, color: colors.foreground, size: 18);
     return Container(
       padding: EdgeInsets.symmetric(horizontal: 10.w, vertical: 10.h),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.08),
+        color: colors.container,
         borderRadius: BorderRadius.circular(8),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, color: color, size: 18.sp),
-          SizedBox(height: 8.h),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: Text(
-              value,
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w800,
-                height: 1,
-              ),
-            ),
-          ),
-          SizedBox(height: 5.h),
-          Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: textSecondary, fontSize: 12.sp),
-          ),
-        ],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth >= 200) {
+            return Row(
+              children: [
+                iconWidget,
+                const SizedBox(width: 8),
+                Expanded(child: labelText),
+                const SizedBox(width: 8),
+                Flexible(child: valueText),
+              ],
+            );
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              iconWidget,
+              const SizedBox(height: 8),
+              valueText,
+              const SizedBox(height: 5),
+              labelText,
+            ],
+          );
+        },
       ),
     );
   }
@@ -368,13 +501,25 @@ class _WorkCalendar extends StatelessWidget {
           ],
         ),
         SizedBox(height: 8.h),
-        GridView.count(
-          crossAxisCount: 7,
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          mainAxisSpacing: 6.h,
-          crossAxisSpacing: 6.w,
-          children: cells,
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final gap = 6.w;
+            final cellWidth = (constraints.maxWidth - 6 * gap) / 7;
+            final dateHeight = _textSize(context, '31', 12.sp).height;
+            final statusHeight = _textSize(context, '差', 9.sp).height;
+            final contentHeight = dateHeight + statusHeight + 18;
+            return GridView.count(
+              crossAxisCount: 7,
+              mainAxisExtent: contentHeight > cellWidth
+                  ? contentHeight
+                  : cellWidth,
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              mainAxisSpacing: 6,
+              crossAxisSpacing: gap,
+              children: cells,
+            );
+          },
         ),
         SizedBox(height: 12.h),
         _WorkLegend(semantic: semantic),
@@ -393,50 +538,74 @@ class _CalendarDayCell extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final color = _primaryColor(theme);
-    final textColor = day.hasAnyStatus
-        ? color
-        : theme.colorScheme.onSurfaceVariant;
+    final colors = AppStatusColors.fromTint(
+      theme,
+      day.hasAnyStatus ? color : theme.colorScheme.onSurfaceVariant,
+    );
+    final textColor = colors.foreground;
     final label = _buildStatusLabel(day);
-
-    return Container(
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: day.hasAnyStatus ? 0.14 : 0.08),
-        borderRadius: BorderRadius.circular(7),
-        border: Border.all(color: color.withValues(alpha: 0.24), width: 1),
-      ),
-      child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: 2.w, vertical: 3.h),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              "${day.date.day}",
-              maxLines: 1,
-              overflow: TextOverflow.visible,
-              style: TextStyle(
-                color: textColor,
-                fontSize: 12.sp,
-                fontWeight: FontWeight.w800,
-                height: 1,
-              ),
-            ),
-            if (label.isNotEmpty) ...[
-              SizedBox(height: 3.h),
-              Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: textColor,
-                  fontSize: 9.sp,
-                  fontWeight: FontWeight.w700,
-                  height: 1,
+    final status = day.hasWork
+        ? '工作${day.overtimeHours > 0 ? '，加班${_formatHours(day.overtimeHours)}小时' : ''}'
+        : day.hasTrip
+        ? '出差'
+        : day.hasLeave
+        ? '请假'
+        : day.hasRest
+        ? '休息'
+        : '无记录';
+    final description =
+        '${day.date.year}年${day.date.month}月${day.date.day}日，$status';
+    return Semantics(
+      label: description,
+      excludeSemantics: true,
+      child: Tooltip(
+        message: description,
+        child: Container(
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: colors.container,
+            borderRadius: BorderRadius.circular(7),
+            border: Border.all(color: color.withValues(alpha: 0.24), width: 1),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 5),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  "${day.date.day}",
+                  maxLines: 1,
+                  overflow: TextOverflow.visible,
+                  style: TextStyle(
+                    color: textColor,
+                    fontSize: 12.sp,
+                    fontWeight: FontWeight.w800,
+                    height: 1,
+                  ),
                 ),
-              ),
-            ],
-          ],
+                if (label.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  LayoutBuilder(
+                    builder: (context, constraints) => Text(
+                      _textSize(context, label, 9.sp).width <=
+                              constraints.maxWidth
+                          ? label
+                          : (day.hasWork ? '工' : label),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: textColor,
+                        fontSize: 9.sp,
+                        fontWeight: FontWeight.w700,
+                        height: 1,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -467,6 +636,25 @@ class _CalendarDayCell extends StatelessWidget {
         ? value.toStringAsFixed(0)
         : value.toStringAsFixed(1);
   }
+}
+
+Size _textSize(BuildContext context, String text, double fontSize) {
+  final painter = TextPainter(
+    text: TextSpan(
+      text: text,
+      style: TextStyle(
+        fontFamily: Theme.of(context).textTheme.bodyMedium?.fontFamily,
+        fontSize: fontSize,
+        fontWeight: FontWeight.w800,
+        height: 1,
+      ),
+    ),
+    textDirection: Directionality.of(context),
+    textScaler: MediaQuery.textScalerOf(context),
+  )..layout();
+  final size = painter.size;
+  painter.dispose();
+  return size;
 }
 
 class _WorkLegend extends StatelessWidget {
@@ -585,12 +773,14 @@ class _TotalCostHeader extends StatelessWidget {
 }
 
 class _CostComposition extends StatelessWidget {
+  final StatisticsController logic;
   final double subscriptionCost;
   final Map<String, double> expenseAmounts;
   final String estimateNote;
   final AppSemanticColors semantic;
 
   const _CostComposition({
+    required this.logic,
     required this.subscriptionCost,
     required this.expenseAmounts,
     required this.estimateNote,
@@ -602,36 +792,55 @@ class _CostComposition extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _AmountTile(
-          label: '订阅 · 人民币估算',
-          value: formatCnyEstimate(subscriptionCost),
-          color: semantic.expense,
-        ),
-        const SizedBox(height: 8),
-        Text(
-          estimateNote,
-          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
+        _SourceContent(
+          logic: logic,
+          source: StatisticsRefreshSource.subscriptions,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _AmountTile(
+                label: '订阅 · 人民币估算',
+                value: formatCnyEstimate(subscriptionCost),
+                color: semantic.expense,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                estimateNote,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 12),
-        for (final code in (expenseAmounts.keys.toList()..sort()))
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: _AmountTile(
-              label: '一次性消费 · $code 原币种',
-              value: formatMoney(expenseAmounts[code]!, currency: code),
-              color: semantic.stats,
-            ),
+        _SourceContent(
+          logic: logic,
+          source: StatisticsRefreshSource.expenseRecords,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final code in (expenseAmounts.keys.toList()..sort()))
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: _AmountTile(
+                    label: '一次性消费 · $code 原币种',
+                    value: formatMoney(expenseAmounts[code]!, currency: code),
+                    color: semantic.stats,
+                  ),
+                ),
+              if (expenseAmounts.isEmpty)
+                const _EmptyPanel(message: '本月暂无一次性消费'),
+              if (expenseAmounts.keys.any((code) => code != 'CNY'))
+                Text(
+                  '外币消费按原币种列示，未计入人民币支出估算',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+            ],
           ),
-        if (expenseAmounts.isEmpty) const _EmptyPanel(message: '本月暂无一次性消费'),
-        if (expenseAmounts.keys.any((code) => code != 'CNY'))
-          Text(
-            '外币消费按原币种列示，未计入人民币支出估算',
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
-          ),
+        ),
       ],
     );
   }
@@ -651,10 +860,11 @@ class _AmountTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textSecondary = Theme.of(context).colorScheme.onSurfaceVariant;
+    final colors = AppStatusColors.fromTint(Theme.of(context), color);
     return Container(
       padding: EdgeInsets.all(12.w),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.08),
+        color: colors.container,
         borderRadius: BorderRadius.circular(8),
       ),
       child: Column(
@@ -668,7 +878,7 @@ class _AmountTile extends StatelessWidget {
           Text(
             value,
             style: Theme.of(context).textTheme.titleMedium?.copyWith(
-              color: color,
+              color: colors.foreground,
               fontWeight: FontWeight.w800,
             ),
           ),

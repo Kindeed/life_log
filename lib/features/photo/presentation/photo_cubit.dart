@@ -4,6 +4,7 @@ import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:life_log/core/errors/app_failure.dart';
 import 'package:life_log/core/state/coalesced_refresh.dart';
+import 'package:life_log/core/state/latest_read_gate.dart';
 import 'package:life_log/features/photo/application/load_photo_entries.dart';
 import 'package:life_log/features/photo/application/watch_photo_entries.dart';
 import 'package:life_log/features/photo/domain/entities/photo_entry.dart';
@@ -234,9 +235,9 @@ final class PhotoState extends Equatable {
 final class PhotoCubit extends Cubit<PhotoState> {
   final LoadPhotoEntries _loadEntries;
   final WatchPhotoEntries _watchEntries;
-  int _loadRequestId = 0;
+  final _reads = LatestReadGate();
   StreamSubscription<void>? _entriesSubscription;
-  late final _watchRefresh = CoalescedRefresh(
+  late var _watchRefresh = CoalescedRefresh(
     refresh: () => loadEntries(background: true),
   );
 
@@ -256,29 +257,53 @@ final class PhotoCubit extends Cubit<PhotoState> {
     });
   }
 
+  int get readRevision => _reads.version;
+  Future<void> get readsSettled => _reads.settled;
+
+  void clearForAccountChange() {
+    if (isClosed || _reads.isDisposed) return;
+    _reads.invalidate();
+    _watchRefresh.dispose();
+    _watchRefresh = CoalescedRefresh(
+      refresh: () => loadEntries(background: true),
+    );
+    emit(
+      PhotoState.ready(
+        entries: const [],
+        searchQuery: state.searchQuery,
+        sortMode: state.sortMode,
+        status: PhotoStatus.loading,
+      ),
+    );
+  }
+
   Future<void> loadEntries({bool background = false}) async {
-    if (isClosed) return;
-    final requestId = ++_loadRequestId;
+    if (isClosed || _reads.isDisposed) return;
+    final requestId = _reads.begin();
     if (!background || state.status != PhotoStatus.ready) {
       emit(state.copyWith(status: PhotoStatus.loading, clearFailure: true));
     }
 
-    final result = await _loadEntries();
-    if (isClosed || requestId != _loadRequestId) return;
-    result.when(
-      success: (entries) {
-        emit(
-          PhotoState.ready(
-            entries: entries,
-            searchQuery: state.searchQuery,
-            sortMode: state.sortMode,
-          ),
-        );
-      },
-      failure: (failure) {
-        emit(state.copyWith(status: PhotoStatus.failure, failure: failure));
-      },
-    );
+    try {
+      final result = await _loadEntries();
+      if (isClosed || !_reads.isCurrent(requestId)) return;
+      result.when(
+        success: (entries) {
+          emit(
+            PhotoState.ready(
+              entries: entries,
+              searchQuery: state.searchQuery,
+              sortMode: state.sortMode,
+            ),
+          );
+        },
+        failure: (failure) {
+          emit(state.copyWith(status: PhotoStatus.failure, failure: failure));
+        },
+      );
+    } finally {
+      _reads.finish(requestId);
+    }
   }
 
   void updateSearch(String value) {
@@ -291,6 +316,7 @@ final class PhotoCubit extends Cubit<PhotoState> {
 
   @override
   Future<void> close() async {
+    _reads.dispose();
     _watchRefresh.dispose();
     await _entriesSubscription?.cancel();
     return super.close();

@@ -4,6 +4,7 @@ import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:life_log/core/errors/app_failure.dart';
 import 'package:life_log/core/state/coalesced_refresh.dart';
+import 'package:life_log/core/state/latest_read_gate.dart';
 import 'package:life_log/features/project/application/load_project_entries.dart';
 import 'package:life_log/features/project/application/save_project_entry.dart';
 import 'package:life_log/features/project/application/watch_project_entries.dart';
@@ -73,9 +74,9 @@ final class ProjectCubit extends Cubit<ProjectState> {
   final LoadProjectEntries _loadEntries;
   final WatchProjectEntries _watchEntries;
   final SaveProjectEntry _saveEntry;
-  int _loadRequestId = 0;
+  final _reads = LatestReadGate();
   StreamSubscription<void>? _entriesSubscription;
-  late final _watchRefresh = CoalescedRefresh(
+  late var _watchRefresh = CoalescedRefresh(
     refresh: () => loadEntries(background: true),
   );
 
@@ -97,27 +98,46 @@ final class ProjectCubit extends Cubit<ProjectState> {
     });
   }
 
+  int get readRevision => _reads.version;
+  Future<void> get readsSettled => _reads.settled;
+
+  void clearForAccountChange() {
+    if (isClosed || _reads.isDisposed) return;
+    _reads.invalidate();
+    _watchRefresh.dispose();
+    _watchRefresh = CoalescedRefresh(
+      refresh: () => loadEntries(background: true),
+    );
+    emit(
+      ProjectState.ready(entries: const [], status: ProjectReadStatus.loading),
+    );
+  }
+
   Future<void> loadEntries({bool background = false}) async {
-    if (isClosed) return;
-    final requestId = ++_loadRequestId;
+    if (isClosed || _reads.isDisposed) return;
+    final requestId = _reads.begin();
     if (!background || state.status != ProjectReadStatus.ready) {
       emit(
         state.copyWith(status: ProjectReadStatus.loading, clearFailure: true),
       );
     }
 
-    final result = await _loadEntries();
-    if (isClosed || requestId != _loadRequestId) return;
-    result.when(
-      success: (entries) {
-        emit(ProjectState.ready(entries: entries));
-      },
-      failure: (failure) {
-        emit(
-          state.copyWith(status: ProjectReadStatus.failure, failure: failure),
-        );
-      },
-    );
+    try {
+      final result = await _loadEntries();
+      if (isClosed || !_reads.isCurrent(requestId)) return;
+      result.when(
+        success: (entries) {
+          emit(ProjectState.ready(entries: entries));
+        },
+        failure: (failure) {
+          emit(
+            state.copyWith(status: ProjectReadStatus.failure, failure: failure),
+          );
+        },
+      );
+    } finally {
+      _reads.finish(requestId);
+    }
   }
 
   Future<AppFailure?> saveCoverPath(
@@ -202,6 +222,7 @@ final class ProjectCubit extends Cubit<ProjectState> {
 
   @override
   Future<void> close() async {
+    _reads.dispose();
     _watchRefresh.dispose();
     await _entriesSubscription?.cancel();
     return super.close();

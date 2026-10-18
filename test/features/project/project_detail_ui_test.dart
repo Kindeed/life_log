@@ -76,6 +76,164 @@ const _icons = String.fromEnvironment('UI_REVIEW_ICONS');
 const _photo = String.fromEnvironment('UI_REVIEW_PHOTO');
 
 void main() {
+  for (final latestFails in [false, true]) {
+    testWidgets(
+      'account boundary awaits superseding watcher ${latestFails ? 'failure' : 'success'}',
+      (tester) async {
+        _phone(tester);
+        final f = await _Fixture.ready();
+        final accounts = StreamController<void>.broadcast(sync: true);
+        addTearDown(accounts.close);
+        f.photos.entries = [];
+        f.evidence.entries = [];
+        await f.photoCubit.loadEntries();
+        await f.evidenceCubit.loadEntries();
+        f.expenseCubit.start();
+        await tester.pump();
+        await tester.pumpWidget(
+          _harness(f.view(watchAccountScope: () => accounts.stream)),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('现场耗材'), findsOneWidget);
+        final accountRead = Completer<List<ExpenseRecordEntry>>();
+        final watcherRead = Completer<List<ExpenseRecordEntry>>();
+        f.expenses.pending = accountRead;
+        accounts.add(null);
+        expect(f.projectCubit.state.entries, isEmpty);
+        expect(f.photoCubit.state.entries, isEmpty);
+        expect(f.evidenceCubit.state.entries, isEmpty);
+        expect(f.expenseCubit.state.entries, isEmpty);
+        await tester.pump();
+        expect(find.text('现场耗材'), findsNothing);
+        final readsBeforeWatcher = f.expenses.reads;
+        f.expenses.pending = watcherRead;
+        f.expenses.changes.add(null);
+        await tester.pump();
+        expect(f.expenses.reads, readsBeforeWatcher + 1);
+        accountRead.complete([_expense(52, merchant: '已被覆盖的读取')]);
+        await tester.pump();
+        expect(find.byType(CircularProgressIndicator), findsOneWidget);
+        expect(find.text('现场耗材'), findsNothing);
+        expect(find.text('已被覆盖的读取'), findsNothing);
+        if (latestFails) {
+          watcherRead.completeError(StateError('latest read failed'));
+        } else {
+          watcherRead.complete([_expense(53, merchant: '新账号支出')]);
+        }
+        await tester.pumpAndSettle();
+        expect(find.text('现场耗材'), findsNothing);
+        if (latestFails) {
+          expect(find.text('账号切换后读取项目失败，请重试。'), findsOneWidget);
+          f.expenses.pending = null;
+          f.expenses.entries = [_expense(54, merchant: '重试后支出')];
+          await tester.tap(find.text('重试'));
+          await tester.pumpAndSettle();
+          expect(find.text('重试后支出'), findsOneWidget);
+        } else {
+          expect(find.text('新账号支出'), findsOneWidget);
+        }
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets(
+    'rapid account changes settle latest reads before older IO completes',
+    (tester) async {
+      _phone(tester);
+      final f = await _Fixture.ready();
+      final accounts = StreamController<void>.broadcast(sync: true);
+      addTearDown(accounts.close);
+      f.photos.entries = [];
+      f.evidence.entries = [];
+      await f.photoCubit.loadEntries();
+      await f.evidenceCubit.loadEntries();
+      await tester.pumpWidget(
+        _harness(f.view(watchAccountScope: () => accounts.stream)),
+      );
+      await tester.pumpAndSettle();
+      final firstAccount = Completer<List<ExpenseRecordEntry>>();
+      final secondAccount = Completer<List<ExpenseRecordEntry>>();
+      f.expenses.pending = firstAccount;
+      accounts.add(null);
+      await tester.pump();
+      f.expenses.pending = secondAccount;
+      accounts.add(null);
+      await tester.pump();
+      secondAccount.complete([_expense(61, merchant: '最终账号记录')]);
+      await tester.pumpAndSettle();
+      expect(find.text('最终账号记录'), findsOneWidget);
+      expect(find.text('现场耗材'), findsNothing);
+      firstAccount.complete([_expense(62, merchant: '迟到的旧账号记录')]);
+      await tester.pumpAndSettle();
+      expect(find.text('最终账号记录'), findsOneWidget);
+      expect(find.text('迟到的旧账号记录'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      expect(f.expenseCubit.isClosed, isFalse);
+    },
+  );
+
+  for (final exit in ['system', 'close', 'cancel']) {
+    testWidgets(
+      'stage draft guard protects $exit dismissal and permits explicit discard',
+      (tester) async {
+        _phone(tester);
+        final f = await _Fixture.ready();
+        await tester.pumpWidget(
+          _harness(
+            Builder(
+              builder: (context) => Scaffold(
+                body: TextButton(
+                  onPressed: () => showProjectStagesSheet(
+                    context,
+                    project: f.projects.entries.single,
+                    cubit: f.projectCubit,
+                  ),
+                  child: const Text('管理'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('管理'));
+        await tester.pumpAndSettle();
+        if (exit == 'system') {
+          await tester.enterText(find.byType(TextFormField), '尚未追加');
+        } else if (exit == 'close') {
+          await tester.enterText(find.byType(TextFormField), '新增验收');
+          await tester.tap(find.text('追加阶段'));
+        } else {
+          await tester.tap(find.byTooltip('前移 现场交付'));
+        }
+        await tester.pumpAndSettle();
+        Future<void> dismiss() async {
+          if (exit == 'system') {
+            await tester.binding.handlePopRoute();
+          } else if (exit == 'close') {
+            await tester.tap(find.byIcon(Icons.close_rounded));
+          } else {
+            await tester.tap(find.text('取消'));
+          }
+          await tester.pumpAndSettle();
+        }
+
+        await dismiss();
+        expect(find.text('放弃未保存的修改？'), findsOneWidget);
+        await tester.tap(find.text('继续编辑'));
+        await tester.pumpAndSettle();
+        expect(find.text('项目阶段'), findsOneWidget);
+        expect(f.projects.saveCalls, 0);
+        await dismiss();
+        await tester.tap(find.text('放弃修改'));
+        await tester.pumpAndSettle();
+        expect(find.text('项目阶段'), findsNothing);
+        expect(f.projects.entries.single.stageNames, ['立项', '现场交付']);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   setUpAll(() async {
     await initializeDateFormatting('zh_CN');
     for (final spec in [('Roboto', _font), ('MaterialIcons', _icons)]) {
@@ -929,7 +1087,7 @@ void main() {
       pending.completeError(StateError('new account read failed'));
       await tester.pumpAndSettle();
 
-      expect(f.expenseCubit.state.entries.single.merchant, '现场耗材');
+      expect(f.expenseCubit.state.entries, isEmpty);
       expect(find.text('账号切换后读取项目失败，请重试。'), findsOneWidget);
       expect(find.text('旧账号现场说明'), findsNothing);
       expect(find.text('现场耗材'), findsNothing);

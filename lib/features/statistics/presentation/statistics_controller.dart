@@ -30,6 +30,8 @@ enum StatisticsRefreshSource {
   expenseRecords,
 }
 
+enum StatisticsSourceStatus { idle, loading, ready, failed }
+
 class StatisticsController extends ChangeNotifier {
   StatisticsController({
     Future<List<WorkLogEntry>> Function()? getAllWorkLogEntries,
@@ -120,8 +122,34 @@ class StatisticsController extends ChangeNotifier {
   final Stream<void> Function() _watchExpenseRecordEntries;
   var _refreshGate = _RefreshGate<StatisticsRefreshSource>();
   bool _started = false;
+  final Map<StatisticsRefreshSource, StatisticsSourceStatus> _sourceStatuses = {
+    for (final source in StatisticsRefreshSource.values)
+      source: StatisticsSourceStatus.idle,
+  };
+  final Map<StatisticsRefreshSource, String?> _sourceErrors = {
+    for (final source in StatisticsRefreshSource.values) source: null,
+  };
+  final Map<StatisticsRefreshSource, bool> _sourceHasData = {
+    for (final source in StatisticsRefreshSource.values) source: false,
+  };
 
   String lastUpdated = '';
+
+  StatisticsSourceStatus statusFor(StatisticsRefreshSource source) =>
+      _sourceStatuses[source]!;
+
+  String? errorFor(StatisticsRefreshSource source) => _sourceErrors[source];
+
+  bool hasDataFor(StatisticsRefreshSource source) =>
+      _sourceHasData[source] ?? false;
+
+  bool get isRefreshing => _sourceStatuses.values.any(
+    (status) => status == StatisticsSourceStatus.loading,
+  );
+
+  Future<void> retrySource(StatisticsRefreshSource source) => _disposed
+      ? Future.value()
+      : _refreshGate.run({source}, _refreshChangedSources);
 
   void start() {
     if (_started) return;
@@ -187,6 +215,11 @@ class StatisticsController extends ChangeNotifier {
     _evidence = const [];
     _expenseRecords = const [];
     _subscriptionRates = SubscriptionExchangeRates.cnyOnly(DateTime.now());
+    for (final source in StatisticsRefreshSource.values) {
+      _sourceStatuses[source] = StatisticsSourceStatus.idle;
+      _sourceErrors[source] = null;
+      _sourceHasData[source] = false;
+    }
     _calculateAllStats();
     unawaited(refreshStats());
   }
@@ -218,35 +251,29 @@ class StatisticsController extends ChangeNotifier {
   ) async {
     final generation = _scopeGeneration;
     if (_disposed) return;
-    final allSources = StatisticsRefreshSource.values.toSet();
-    final loaded = <StatisticsRefreshSource>{};
+    for (final source in sources) {
+      if (_sourceStatuses[source] != StatisticsSourceStatus.loading) {
+        _sourceStatuses[source] = StatisticsSourceStatus.loading;
+        _sourceErrors[source] = null;
+      }
+    }
+    if (!_disposed) notifyListeners();
 
     for (final source in StatisticsRefreshSource.values) {
       if (!sources.contains(source)) continue;
-      if (await _loadStatsSource(source, generation)) {
-        loaded.add(source);
-      }
+      final loaded = await _loadStatsSource(source, generation);
       if (_disposed || generation != _scopeGeneration) return;
-    }
-
-    if (loaded.isEmpty) return;
-
-    if (sources.containsAll(allSources)) {
-      _calculateAllStats();
-      return;
-    }
-
-    if (loaded.contains(StatisticsRefreshSource.workLogs)) {
-      _calculateWorkStats();
-    }
-    if (loaded.contains(StatisticsRefreshSource.subscriptions)) {
-      _calculateSubscriptionStats();
-    }
-    if (loaded.contains(StatisticsRefreshSource.evidence)) {
-      _calculateEvidenceStats();
-    }
-    if (loaded.contains(StatisticsRefreshSource.expenseRecords)) {
-      _calculateExpenseRecordStats();
+      if (!loaded) continue;
+      switch (source) {
+        case StatisticsRefreshSource.workLogs:
+          _calculateWorkStats();
+        case StatisticsRefreshSource.subscriptions:
+          _calculateSubscriptionStats();
+        case StatisticsRefreshSource.evidence:
+          _calculateEvidenceStats();
+        case StatisticsRefreshSource.expenseRecords:
+          _calculateExpenseRecordStats();
+      }
     }
   }
 
@@ -261,6 +288,8 @@ class StatisticsController extends ChangeNotifier {
           final entries = await _getAllWorkLogEntries();
           if (!current()) return false;
           _workLogEntries = entries;
+          _sourceStatuses[source] = StatisticsSourceStatus.ready;
+          _sourceHasData[source] = true;
           return true;
         case StatisticsRefreshSource.subscriptions:
           final entries = await _getAllSubscriptions();
@@ -281,21 +310,30 @@ class StatisticsController extends ChangeNotifier {
           if (!current()) return false;
           _subs = entries;
           _subscriptionRates = rates;
+          _sourceStatuses[source] = StatisticsSourceStatus.ready;
+          _sourceHasData[source] = true;
           return true;
         case StatisticsRefreshSource.evidence:
           final entries = await _getAllEvidence();
           if (!current()) return false;
           _evidence = entries;
+          _sourceStatuses[source] = StatisticsSourceStatus.ready;
+          _sourceHasData[source] = true;
           return true;
         case StatisticsRefreshSource.expenseRecords:
           final entries = await _getAllExpenseRecords();
           if (!current()) return false;
           _expenseRecords = entries;
+          _sourceStatuses[source] = StatisticsSourceStatus.ready;
+          _sourceHasData[source] = true;
           return true;
       }
     } catch (e, stackTrace) {
       if (current()) {
+        _sourceStatuses[source] = StatisticsSourceStatus.failed;
+        _sourceErrors[source] = e.toString();
         LogService.to.error('Stats', '刷新统计数据失败($source): $e', stackTrace);
+        notifyListeners();
       }
       return false;
     }

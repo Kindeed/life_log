@@ -3,6 +3,7 @@ import 'package:life_log/common/widgets/app_bottom_sheet.dart';
 import 'package:life_log/common/widgets/app_button.dart';
 import 'package:life_log/common/widgets/app_sheet_scaffold.dart';
 import 'package:life_log/common/widgets/app_text_field.dart';
+import 'package:life_log/common/widgets/app_unsaved_changes_guard.dart';
 import 'package:life_log/features/project/domain/entities/project_entry.dart';
 import 'package:life_log/features/project/presentation/project_cubit.dart';
 
@@ -44,7 +45,9 @@ class _StagesSheet extends StatefulWidget {
 class _StagesSheetState extends State<_StagesSheet> {
   final _name = TextEditingController();
   late final List<String> _names;
+  late final List<String> _initialNames;
   bool _saving = false;
+  bool _finished = false;
   String? _error;
   @override
   void initState() {
@@ -53,10 +56,22 @@ class _StagesSheetState extends State<_StagesSheet> {
       ...widget.project.stageNames,
       ...widget.historicalNames.where((name) => name.isNotEmpty),
     }.toList();
+    _initialNames = List.of(_names);
+    _name.addListener(_draftChanged);
   }
+
+  void _draftChanged() => setState(() {});
+
+  bool get _hasChanges =>
+      _name.text.isNotEmpty ||
+      _names.length != _initialNames.length ||
+      Iterable<int>.generate(
+        _names.length,
+      ).any((index) => _names[index] != _initialNames[index]);
 
   @override
   void dispose() {
+    _name.removeListener(_draftChanged);
     _name.dispose();
     super.dispose();
   }
@@ -99,6 +114,12 @@ class _StagesSheetState extends State<_StagesSheet> {
       return;
     }
     final messenger = ScaffoldMessenger.of(context);
+    setState(() {
+      _finished = true;
+      _saving = false;
+    });
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
     Navigator.of(context).pop();
     messenger
       ..hideCurrentSnackBar()
@@ -107,8 +128,9 @@ class _StagesSheetState extends State<_StagesSheet> {
 
   @override
   Widget build(BuildContext context) {
-    return PopScope(
-      canPop: !_saving,
+    return AppUnsavedChangesGuard(
+      hasChanges: !_finished && _hasChanges,
+      busy: _saving,
       child: AppSheetScaffold(
         title: '项目阶段',
         scrollable: true,
@@ -174,7 +196,9 @@ class _StagesSheetState extends State<_StagesSheet> {
               runSpacing: 8,
               children: [
                 TextButton(
-                  onPressed: _saving ? null : () => Navigator.of(context).pop(),
+                  onPressed: _saving
+                      ? null
+                      : () => Navigator.of(context).maybePop(),
                   child: const Text('取消'),
                 ),
                 AppButton.primary(

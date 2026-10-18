@@ -1,7 +1,10 @@
-import 'package:intl/intl.dart';
+import 'package:life_log/common/services/log_service.dart';
+import 'package:life_log/core/di/service_locator.dart';
 import 'package:life_log/common/utils/file_path_utils.dart';
+import 'package:life_log/features/photo/data/photo_deletion_journal.dart';
 import 'package:life_log/features/photo/data/photo_file_store.dart';
 import 'package:life_log/features/photo/data/photo_local_data_source.dart';
+import 'package:life_log/features/photo/data/photo_operation_context.dart';
 import 'package:life_log/features/photo/data/photo_project_resolver.dart';
 import 'photo_model.dart';
 
@@ -10,16 +13,85 @@ class PhotoRepository {
     PhotoLocalDataSource? localDataSource,
     PhotoProjectResolver? projectResolver,
     PhotoFileStore? fileStore,
+    PhotoDeletionJournal? deletionJournal,
   }) : _localDataSource = localDataSource ?? const DbPhotoLocalDataSource(),
        _projectResolver = projectResolver ?? const GetItPhotoProjectResolver(),
-       _fileStore = fileStore ?? const IoPhotoFileStore();
+       _fileStore = fileStore ?? const IoPhotoFileStore(),
+       _deletionJournal = deletionJournal;
 
   final PhotoLocalDataSource _localDataSource;
   final PhotoProjectResolver _projectResolver;
   final PhotoFileStore _fileStore;
+  PhotoDeletionJournal? _deletionJournal;
+  Future<void> _tail = Future.value();
+
+  Future<T> _serial<T>(Future<T> Function() operation) {
+    final result = _tail.then((_) => operation());
+    _tail = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return result;
+  }
+
+  Future<PhotoDeletionJournal> _journal() async => _deletionJournal ??=
+      IoPhotoDeletionJournal(await _fileStore.appDocumentsPath());
+
+  void _reportCleanupFailure(Object error, StackTrace trace) {
+    if (serviceLocator.isRegistered<LogService>()) {
+      LogService.to.error('Photo', '照片文件清理尚未完成，下次读取时重试: $error', trace);
+    }
+  }
+
+  Future<void> _cleanIntent(
+    PhotoDeletionJournal journal,
+    PhotoDeletionIntent intent,
+    PhotoOperationContext context,
+  ) async {
+    _localDataSource.checkContext(context);
+    if (intent.ownerUserId != context.ownerUserId) return;
+    if (await _localDataSource.isPathReferenced(intent.path, context)) {
+      // The DB delete never committed, or a restored/shared row needs the file.
+      _localDataSource.checkContext(context);
+      await journal.complete(intent);
+      return;
+    }
+    await journal.validatePath(intent.path);
+    _localDataSource.checkContext(context);
+    await _fileStore.deleteFileIfExists(intent.path);
+    _localDataSource.checkContext(context);
+    await journal.complete(intent);
+  }
+
+  Future<void> _tryCleanIntent(
+    PhotoDeletionJournal journal,
+    PhotoDeletionIntent intent,
+    PhotoOperationContext context,
+  ) async {
+    try {
+      await _cleanIntent(journal, intent, context);
+    } catch (error, trace) {
+      // A durable intent remains retryable. A committed local delete must not
+      // be reported as a failed command (which encourages duplicate actions).
+      _reportCleanupFailure(error, trace);
+    }
+  }
+
+  Future<void> _recover(PhotoOperationContext context) async {
+    try {
+      final journal = await _journal();
+      for (final intent in await journal.pending()) {
+        await _tryCleanIntent(journal, intent, context);
+      }
+    } catch (error, trace) {
+      _reportCleanupFailure(error, trace);
+    }
+  }
 
   // --- 查询业务 ---
   Future<List<PhotoItem>> getAllPhotos() async {
+    final context = _localDataSource.captureContext();
+    await _serial(
+      () => _localDataSource.protectOperation(context, () => _recover(context)),
+    );
+    _localDataSource.checkContext(context);
     return await _localDataSource.getAllPhotos();
   }
 
@@ -40,68 +112,98 @@ class PhotoRepository {
     String? capturedAtSource,
     double? gpsLatitude,
     double? gpsLongitude,
-  }) async {
-    // Resolve explicit identity before copying or removing any source file.
-    final project = await _projectResolver.ensureProject(
-      projectId == null
-          ? sanitizePathSegment(projectName, fallback: 'DefaultProject')
-          : projectName,
-      projectId: projectId,
+  }) {
+    final context = _localDataSource.captureContext();
+    return _serial(
+      () => _localDataSource.protectOperation(context, () async {
+        // Resolve explicit identity before copying or removing any source file.
+        final project = await _projectResolver.ensureProject(
+          projectId == null
+              ? sanitizePathSegment(projectName, fallback: 'DefaultProject')
+              : projectName,
+          projectId: projectId,
+          context: context,
+        );
+        _localDataSource.checkContext(context);
+        final appDocumentsPath = await _fileStore.appDocumentsPath();
+        _localDataSource.checkContext(context);
+        await _fileStore.ensureDirectory(appDocumentsPath);
+        _localDataSource.checkContext(context);
+        final safeProjectName = _archiveSegment(
+          project.name,
+          fallback: 'DefaultProject',
+        );
+        final safeDeviceName = _archiveSegment(
+          deviceName,
+          fallback: 'UnknownDevice',
+        );
+
+        final folderPath = '$appDocumentsPath/$safeProjectName/$safeDeviceName';
+        final journal = await _journal();
+        // Validate ancestors before creating any archive directories, including
+        // when only the nearest existing ancestor can be resolved.
+        await journal.validatePath('$folderPath/photo.jpg');
+        _localDataSource.checkContext(context);
+        await _fileStore.ensureDirectory(folderPath);
+        _localDataSource.checkContext(context);
+
+        final now = DateTime.now();
+        final eventTime = capturedAt ?? now;
+        // An immutable random filename cannot be reused by another owner/import,
+        // and changing a remark never invalidates old database backup paths.
+        final fileName = 'photo_${newPhotoFileToken()}.jpg';
+        final savePath = await _fileStore.availablePath(folderPath, fileName);
+        final intent = await journal.prepare(savePath, context.ownerUserId);
+        _localDataSource.checkContext(context);
+        // Persist cleanup intent before copy; interruptions leave a recoverable
+        // orphan, while the source is retained until the database commits.
+        await _fileStore.copyFile(tempPath, savePath);
+        _localDataSource.checkContext(context);
+
+        // Save to DB
+        final photoItem = PhotoItem()
+          ..createdAt = now
+          ..capturedAt = capturedAt
+          ..capturedAtSource = capturedAt == null
+              ? (capturedAtSource ?? 'fallback')
+              : capturedAtSource
+          ..gpsLatitude = gpsLatitude
+          ..gpsLongitude = gpsLongitude
+          ..fileName = _fileStore.basename(savePath)
+          ..filePath = savePath
+          ..deviceName = deviceName
+          ..projectId = project.id
+          ..projectName = project.name
+          ..projectStageName = projectStageName?.trim().isEmpty == false
+              ? projectStageName!.trim()
+              : null
+          ..description = description
+          ..dateIndexed = DateTime(
+            eventTime.year,
+            eventTime.month,
+            eventTime.day,
+          );
+
+        await _localDataSource.createPhoto(photoItem, project, context);
+        await _tryCleanIntent(journal, intent, context);
+        if (deleteSource) {
+          try {
+            _localDataSource.checkContext(context);
+            await _fileStore.deleteSourceFile(tempPath);
+          } catch (error, trace) {
+            // Keeping the input after commit is safe; never turn a committed
+            // capture into a retry that creates another photo record.
+            _reportCleanupFailure(error, trace);
+          }
+        }
+        return photoItem;
+      }),
     );
-    final appDocumentsPath = await _fileStore.appDocumentsPath();
-    final safeProjectName = sanitizePathSegment(
-      project.name,
-      fallback: 'DefaultProject',
-    );
-    final safeDeviceName = sanitizePathSegment(
-      deviceName,
-      fallback: 'UnknownDevice',
-    );
-    final safeDesc = sanitizePathSegment(description, fallback: '');
+  }
 
-    final folderPath = '$appDocumentsPath/$safeProjectName/$safeDeviceName';
-    await _fileStore.ensureDirectory(folderPath);
-
-    final now = DateTime.now();
-    final eventTime = capturedAt ?? now;
-    final dateStr = DateFormat('yyyyMMdd_HHmmss').format(now);
-
-    String filePrefix = safeDesc.isNotEmpty ? safeDesc : safeProjectName;
-    if (filePrefix.length > 50) {
-      filePrefix = filePrefix.substring(0, 50);
-    }
-    final fileName = "${filePrefix}_$dateStr.jpg";
-    final savePath = await _fileStore.availablePath(folderPath, fileName);
-
-    // Copy into the app-private archive. Gallery imports must keep the source
-    // until the platform media delete request has completed.
-    await _fileStore.copyFile(tempPath, savePath);
-    if (deleteSource) {
-      await _fileStore.deleteSourceFile(tempPath);
-    }
-
-    // Save to DB
-    final photoItem = PhotoItem()
-      ..createdAt = now
-      ..capturedAt = capturedAt
-      ..capturedAtSource = capturedAt == null
-          ? (capturedAtSource ?? 'fallback')
-          : capturedAtSource
-      ..gpsLatitude = gpsLatitude
-      ..gpsLongitude = gpsLongitude
-      ..fileName = _fileStore.basename(savePath)
-      ..filePath = savePath
-      ..deviceName = deviceName
-      ..projectId = project.id
-      ..projectName = project.name
-      ..projectStageName = projectStageName?.trim().isEmpty == false
-          ? projectStageName!.trim()
-          : null
-      ..description = description
-      ..dateIndexed = DateTime(eventTime.year, eventTime.month, eventTime.day);
-
-    await _localDataSource.addPhoto(photoItem);
-    return photoItem;
+  String _archiveSegment(String value, {required String fallback}) {
+    final segment = sanitizePathSegment(value, fallback: fallback);
+    return segment == '.' || segment == '..' ? fallback : segment;
   }
 
   Future<int> unlinkPhotosFromProject({
@@ -123,74 +225,50 @@ class PhotoRepository {
     );
   }
 
-  Future<void> deletePhotos(List<PhotoItem> itemsToDelete) async {
-    for (var photo in itemsToDelete) {
-      final currentPhoto = await _localDataSource.getPhoto(photo.id);
-      if (currentPhoto == null) continue;
-
-      // 1. Delete file
-      await _fileStore.deleteFileIfExists(currentPhoto.filePath);
-      // 2. Delete from DB
-      await _localDataSource.deletePhoto(photo.id);
-    }
+  Future<void> deletePhotos(List<PhotoItem> itemsToDelete) {
+    final context = _localDataSource.captureContext();
+    return _serial(
+      () => _localDataSource.protectOperation(context, () async {
+        final journal = await _journal();
+        for (final photo in itemsToDelete) {
+          _localDataSource.checkContext(context);
+          final live = await _localDataSource.getPhoto(photo.id);
+          _localDataSource.checkContext(context);
+          if (live == null) continue;
+          if (live.ownerUserId != photo.ownerUserId ||
+              live.filePath != photo.filePath ||
+              live.createdAt != photo.createdAt) {
+            throw StateError('照片已发生变化，请重新打开后重试');
+          }
+          final intent = await journal.prepare(
+            photo.filePath,
+            context.ownerUserId,
+          );
+          await _localDataSource.deletePhotoSnapshot(photo, context);
+          await _tryCleanIntent(journal, intent, context);
+        }
+      }),
+    );
   }
 
-  /// 更新照片信息，如果有需要则重命名文件
-  /// 返回更新前的旧路径（如果重命名了），用于告诉 UI 清理旧图片缓存。
+  /// Patch only the description. Archive filenames remain stable, including
+  /// when the original file is missing or a database write fails.
   Future<String?> updatePhotoDescription(
     PhotoItem photo,
     String newDescription,
-  ) async {
-    final currentPhoto = await _localDataSource.getPhoto(photo.id);
-    if (currentPhoto == null) {
-      throw StateError('照片不存在或不属于当前用户');
-    }
-
-    if (!await _fileStore.fileExists(currentPhoto.filePath)) {
-      // Just update DB if file missing
-      currentPhoto.description = newDescription;
-      await _localDataSource.addPhoto(currentPhoto);
-      _copyPhotoFields(currentPhoto, photo);
-      return null;
-    }
-
-    final safeDesc = sanitizePathSegment(newDescription, fallback: '');
-    final safeProject = sanitizePathSegment(
-      currentPhoto.projectName ?? "Doc",
-      fallback: 'Doc',
+  ) {
+    final context = _localDataSource.captureContext();
+    return _serial(
+      () => _localDataSource.protectOperation(context, () async {
+        final saved = await _localDataSource.updateDescription(
+          photo,
+          newDescription,
+          context,
+        );
+        _copyPhotoFields(saved, photo);
+        return null;
+      }),
     );
-
-    String prefix = safeDesc.isNotEmpty ? safeDesc : safeProject;
-    if (prefix.length > 50) {
-      prefix = prefix.substring(0, 50);
-    }
-    final dateStr = DateFormat(
-      'yyyyMMdd_HHmmss',
-    ).format(currentPhoto.createdAt);
-    final newFileName = "${prefix}_$dateStr.jpg";
-
-    final newPath = currentPhoto.fileName == newFileName
-        ? currentPhoto.filePath
-        : await _fileStore.availablePath(
-            _fileStore.dirname(currentPhoto.filePath),
-            newFileName,
-          );
-    String? oldPathToEvict;
-
-    if (newPath != currentPhoto.filePath) {
-      oldPathToEvict = currentPhoto.filePath;
-      final renamedPath = await _fileStore.renameFile(
-        currentPhoto.filePath,
-        newPath,
-      );
-      currentPhoto.fileName = _fileStore.basename(renamedPath);
-      currentPhoto.filePath = renamedPath;
-    }
-
-    currentPhoto.description = newDescription;
-    await _localDataSource.addPhoto(currentPhoto);
-    _copyPhotoFields(currentPhoto, photo);
-    return oldPathToEvict;
   }
 
   void _copyPhotoFields(PhotoItem source, PhotoItem target) {

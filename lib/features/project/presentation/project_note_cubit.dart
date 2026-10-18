@@ -4,6 +4,7 @@ import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:life_log/core/errors/app_failure.dart';
 import 'package:life_log/core/state/coalesced_refresh.dart';
+import 'package:life_log/core/state/latest_read_gate.dart';
 import 'package:life_log/features/project/application/load_project_note_entries.dart';
 import 'package:life_log/features/project/application/watch_project_note_entries.dart';
 import 'package:life_log/features/project/domain/entities/project_note_entry.dart';
@@ -31,7 +32,7 @@ final class ProjectNoteCubit extends Cubit<ProjectNoteState> {
   StreamSubscription<void>? _subscription;
   StreamSubscription<void>? _scopeSubscription;
   bool _started = false;
-  int _requestId = 0;
+  final _reads = LatestReadGate();
   late var _refresh = CoalescedRefresh(
     refresh: () => loadEntries(background: true),
   );
@@ -52,9 +53,7 @@ final class ProjectNoteCubit extends Cubit<ProjectNoteState> {
     _started = true;
     _scopeSubscription = _watchEntries?.watchScope().listen((_) {
       if (isClosed) return;
-      _requestId++;
-      _resetRefresh();
-      emit(const ProjectNoteState(loading: true));
+      clearForAccountChange();
       unawaited(loadEntries());
     });
     _subscription = _watchEntries?.call().listen(
@@ -78,11 +77,20 @@ final class ProjectNoteCubit extends Cubit<ProjectNoteState> {
   }
 
   void setProject(ProjectRecordScope scope) {
-    if (_scope == scope || isClosed) return;
+    if (_scope == scope || isClosed || _reads.isDisposed) return;
     _scope = scope;
+    clearForAccountChange();
+    unawaited(loadEntries());
+  }
+
+  int get readRevision => _reads.version;
+  Future<void> get readsSettled => _reads.settled;
+
+  void clearForAccountChange() {
+    if (isClosed || _reads.isDisposed) return;
+    _reads.invalidate();
     _resetRefresh();
     emit(const ProjectNoteState(loading: true));
-    unawaited(loadEntries());
   }
 
   void _resetRefresh() {
@@ -91,36 +99,42 @@ final class ProjectNoteCubit extends Cubit<ProjectNoteState> {
   }
 
   Future<void> loadEntries({bool background = false}) async {
-    if (isClosed) return;
-    final requestId = ++_requestId;
-    final loader = _loadEntries;
-    if (loader == null) {
-      emit(const ProjectNoteState());
-      return;
-    }
-    if (!background) {
-      emit(ProjectNoteState(entries: state.entries, loading: true));
-    }
-    final result = await loader(_scope);
-    if (isClosed || requestId != _requestId) return;
-    result.when(
-      success: (entries) => emit(
-        ProjectNoteState(entries: List<ProjectNoteEntry>.unmodifiable(entries)),
-      ),
-      failure: (failure) => emit(
-        ProjectNoteState(
-          entries: failure.code == 'project/notes-context-changed'
-              ? const []
-              : state.entries,
-          failure: failure,
+    if (isClosed || _reads.isDisposed) return;
+    final requestId = _reads.begin();
+    try {
+      final loader = _loadEntries;
+      if (loader == null) {
+        emit(const ProjectNoteState());
+        return;
+      }
+      if (!background) {
+        emit(ProjectNoteState(entries: state.entries, loading: true));
+      }
+      final result = await loader(_scope);
+      if (isClosed || !_reads.isCurrent(requestId)) return;
+      result.when(
+        success: (entries) => emit(
+          ProjectNoteState(
+            entries: List<ProjectNoteEntry>.unmodifiable(entries),
+          ),
         ),
-      ),
-    );
+        failure: (failure) => emit(
+          ProjectNoteState(
+            entries: failure.code == 'project/notes-context-changed'
+                ? const []
+                : state.entries,
+            failure: failure,
+          ),
+        ),
+      );
+    } finally {
+      _reads.finish(requestId);
+    }
   }
 
   @override
   Future<void> close() async {
-    _requestId++;
+    _reads.dispose();
     _refresh.dispose();
     await _subscription?.cancel();
     await _scopeSubscription?.cancel();

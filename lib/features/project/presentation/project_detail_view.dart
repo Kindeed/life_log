@@ -8,6 +8,7 @@ import 'package:life_log/features/project/presentation/project_channel_composer.
 import 'package:life_log/features/project/presentation/project_channel_record.dart';
 import 'package:life_log/features/project/presentation/project_channel_group_header.dart';
 import 'package:life_log/features/project/presentation/project_channel_outline_row.dart';
+import 'package:life_log/features/project/presentation/project_channel_projection.dart';
 import 'package:life_log/features/project/presentation/project_note_editor.dart';
 import 'package:life_log/features/project/presentation/project_note_cubit.dart';
 import 'package:life_log/features/project/domain/entities/project_note_entry.dart';
@@ -146,30 +147,23 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
     id: _project?.id ?? widget.projectId,
     syncId: _project?.syncId,
   );
-  List<ExpenseRecordEntry> get _directProjectExpenses => _allProjectExpenses
-      .where((e) => _stageMatches(e.projectStageName))
-      .toList();
-
-  List<ExpenseRecordEntry> get _allProjectExpenses {
-    final scope = _scope;
-    return _expenseCubit.state.entries
-        .where(
-          (e) => scope.contains(
-            name: e.projectName,
-            id: e.projectId,
-            syncId: e.projectSyncId,
-          ),
-        )
-        .toList()
-      ..sort((a, b) => b.expenseDate.compareTo(a.expenseDate));
-  }
-
-  List<WorkLogEntry> get _projectTrips => _tripsCubit.state.entries
-      .where((e) => _stageMatches(e.projectStageName))
-      .toList();
-  List<ProjectNoteEntry> get _projectNotes => _notesCubit.state.entries
-      .where((e) => _stageMatches(e.projectStageName))
-      .toList();
+  final _channelProjection = ProjectChannelProjectionCache();
+  ProjectChannelProjection get _records => _channelProjection.read(
+    accountGeneration: _accountReloadGeneration,
+    scope: _scope,
+    stageNames: _project?.stageNames ?? const [],
+    photos: _photoCubit.state.entries,
+    evidence: _evidenceCubit.state.entries,
+    expenses: _expenseCubit.state.entries,
+    trips: _tripsCubit.state.entries,
+    notes: _notesCubit.state.entries,
+    stage: _selectedStage,
+    type: _selectedTimelineFilter,
+  );
+  List<ExpenseRecordEntry> get _directProjectExpenses => _records.expenses;
+  List<ExpenseRecordEntry> get _allProjectExpenses => _records.allExpenses;
+  List<WorkLogEntry> get _projectTrips => _records.trips;
+  List<ProjectNoteEntry> get _projectNotes => _records.notes;
   bool get _hasReadFailure =>
       _projectCubit.state.failure != null ||
       _photoCubit.state.failure != null ||
@@ -188,12 +182,10 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
   final Set<String> _expandedMonths = {};
   final Set<String> _expandedDays = {};
   bool _directoryInitialized = false;
-  List<_ChannelMonth> _channelMonths = const [];
+  List<ProjectChannelMonth> _channelMonths = const [];
   PageStorageBucket _detailPageStorage = PageStorageBucket();
   final Map<(String?, String), PageStorageBucket> _channelPageStorage = {};
   String? _selectedStage;
-  bool _stageMatches(String? name) =>
-      _selectedStage == null || (name?.trim() ?? '') == _selectedStage;
   bool _isMultiSelectMode = false;
   bool _photoBatchBusy = false;
   final Set<int> _selectedPhotoIds = <int>{};
@@ -329,7 +321,29 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
       _selectedPhotoIds.clear();
       _isMultiSelectMode = false;
     });
-    await _refreshRecords();
+    // Invalidate every retained snapshot before any new-account IO can finish.
+    // These Cubits may be injected/shared; account isolation applies to both.
+    _projectCubit.clearForAccountChange();
+    _photoCubit.clearForAccountChange();
+    _evidenceCubit.clearForAccountChange();
+    _expenseCubit.clearForAccountChange();
+    _tripsCubit.clearForAccountChange();
+    _notesCubit.clearForAccountChange();
+    unawaited(_refreshRecords());
+    // A table watcher or a project-identity refresh may supersede one of the
+    // reads above. Wait for the latest reads, including cross-source followups.
+    while (mounted && generation == _accountReloadGeneration) {
+      final revisions = _sourceReadRevisions;
+      await Future.wait([
+        _projectCubit.readsSettled,
+        _photoCubit.readsSettled,
+        _evidenceCubit.readsSettled,
+        _expenseCubit.readsSettled,
+        _tripsCubit.readsSettled,
+        _notesCubit.readsSettled,
+      ]);
+      if (revisions == _sourceReadRevisions) break;
+    }
     if (!mounted || generation != _accountReloadGeneration) return;
     setState(() {
       // A failed owner-scoped read must not reveal retained rows from the prior account.
@@ -337,6 +351,15 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
       _accountReloading = _accountReadFailed;
     });
   }
+
+  (int, int, int, int, int, int) get _sourceReadRevisions => (
+    _projectCubit.readRevision,
+    _photoCubit.readRevision,
+    _evidenceCubit.readRevision,
+    _expenseCubit.readRevision,
+    _tripsCubit.readRevision,
+    _notesCubit.readRevision,
+  );
 
   Future<void> _refreshRecords() => Future.wait([
     _projectCubit.loadEntries(background: true),
@@ -398,51 +421,15 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
                     return BlocBuilder<ProjectTripsCubit, ProjectTripsState>(
                       bloc: _tripsCubit,
                       builder: (context, _) {
-                        final scope = _scope;
-                        final allPhotos =
-                            photoState.entries
-                                .where(
-                                  (e) => scope.contains(
-                                    name: e.projectName,
-                                    id: e.projectId,
-                                  ),
-                                )
-                                .toList()
-                              ..sort(
-                                (a, b) => (b.capturedAt ?? b.createdAt)
-                                    .compareTo(a.capturedAt ?? a.createdAt),
-                              );
-                        final allEvidence =
-                            evidenceState.entries
-                                .where(
-                                  (e) => scope.contains(
-                                    name: e.projectName,
-                                    id: e.projectId,
-                                    syncId: e.projectSyncId,
-                                  ),
-                                )
-                                .toList()
-                              ..sort(
-                                (a, b) =>
-                                    b.evidenceDate.compareTo(a.evidenceDate),
-                              );
-                        final photos = allPhotos
-                            .where((e) => _stageMatches(e.projectStageName))
-                            .toList();
-                        final evidence = allEvidence
-                            .where((e) => _stageMatches(e.projectStageName))
-                            .toList();
-                        final stageSummaries = projectStageSummaries(
-                          definitions: _project?.stageNames ?? const [],
-                          photos: allPhotos,
-                          expenses: _allProjectExpenses,
-                          evidence: allEvidence,
-                          trips: _tripsCubit.state.entries,
-                          notes: _notesCubit.state.entries,
-                        );
-                        _selectedPhotoIds.retainAll(
-                          photos.map((photo) => photo.id),
-                        );
+                        final records = _records;
+                        final photos = records.photos;
+                        final evidence = records.evidence;
+                        final stageSummaries = records.stageSummaries;
+                        if (_selectedPhotoIds.isNotEmpty) {
+                          _selectedPhotoIds.retainAll(
+                            photos.map((photo) => photo.id),
+                          );
+                        }
                         return PopScope<void>(
                           canPop:
                               _section == _ProjectDetailSection.channel &&
@@ -545,7 +532,6 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
                                           child: _buildTimelineTab(
                                             theme,
                                             photos,
-                                            evidence,
                                           ),
                                         ),
                                       _ProjectDetailSection.photos =>
@@ -1013,143 +999,8 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
   }
 
   // Unified project record channel.
-  Widget _buildTimelineTab(
-    ThemeData theme,
-    List<PhotoEntry> projectPhotos,
-    List<EvidenceEntry> projectEvidence,
-  ) {
-    final timelineItems =
-        <_DetailTimelineItem>[
-          ..._projectNotes.map(
-            (note) => _DetailTimelineItem(
-              date: note.date,
-              type: '文字',
-              title: '文字记录',
-              subtitle: note.projectStageName?.trim().isNotEmpty == true
-                  ? note.projectStageName!.trim()
-                  : '未分阶段',
-              content: note.content,
-              icon: Icons.edit_note_rounded,
-              iconColor: theme.colorScheme.primary,
-              rawItem: note,
-            ),
-          ),
-          ...projectPhotos.map(
-            (photo) => _DetailTimelineItem(
-              date: photo.capturedAt ?? photo.createdAt,
-              type: '照片',
-              title: photo.deviceName?.trim().isNotEmpty == true
-                  ? photo.deviceName!.trim()
-                  : photo.fileName,
-              content: photo.description,
-              subtitle: [
-                photo.deviceName ?? '项目照片',
-                if (photo.projectStageName?.isNotEmpty == true)
-                  photo.projectStageName!,
-              ].join(' · '),
-              icon: Icons.photo_library_rounded,
-              iconColor: theme.colorScheme.primary,
-              rawItem: photo,
-            ),
-          ),
-          ..._directProjectExpenses.map((expense) {
-            final title = expense.merchant?.trim().isNotEmpty == true
-                ? expense.merchant!.trim()
-                : expense.category.label;
-            final subtitleParts = [
-              expense.category.label,
-              if (expense.projectStageName?.trim().isNotEmpty == true)
-                expense.projectStageName!.trim(),
-              projectAmount(expense.amount, expense.currency),
-            ];
-            return _DetailTimelineItem(
-              date: expense.expenseDate,
-              type: '费用',
-              title: title,
-              subtitle: subtitleParts.join(' · '),
-              amount: expense.amount,
-              content: expense.note,
-              icon: Icons.payments_rounded,
-              iconColor: theme.semanticColors.success,
-              rawItem: expense,
-            );
-          }),
-          ...projectEvidence.map((evidence) {
-            final legacy = legacyEvidenceFromEntry(evidence);
-            return _DetailTimelineItem(
-              date: evidence.evidenceDate,
-              type: '凭证',
-              title: evidenceDisplayTitle(legacy),
-              subtitle: [
-                evidenceDisplaySubtitle(legacy),
-                if (evidence.projectStageName?.trim().isNotEmpty == true)
-                  evidence.projectStageName!.trim(),
-                evidence.status.label,
-                if ((evidence.amount ?? 0) > 0)
-                  projectAmount(evidence.amount ?? 0, evidence.currency),
-              ].join(' · '),
-              amount: evidence.amount,
-              content: evidence.note,
-              icon: Icons.receipt_long_rounded,
-              iconColor: theme.colorScheme.tertiary,
-              rawItem: evidence,
-            );
-          }),
-          ..._projectTrips.map(
-            (trip) => _DetailTimelineItem(
-              date: trip.date,
-              type: '出差',
-              title: trip.location?.trim().isNotEmpty == true
-                  ? trip.location!.trim()
-                  : '出差记录',
-              subtitle: [
-                if (trip.transport?.trim().isNotEmpty == true)
-                  trip.transport!.trim(),
-                if (trip.projectStageName?.trim().isNotEmpty == true)
-                  trip.projectStageName!.trim(),
-                if ((trip.expenses ?? 0) > 0) formatMoney(trip.expenses ?? 0),
-                trip.isReimbursed ? '已报销' : '未报销',
-              ].join(' · '),
-              amount: trip.expenses,
-              content: trip.note,
-              icon: Icons.luggage_rounded,
-              iconColor: theme.semanticColors.warning,
-              rawItem: trip,
-            ),
-          ),
-        ]..sort((a, b) {
-          final dateOrder = b.date.compareTo(a.date);
-          if (dateOrder != 0) return dateOrder;
-          final createdOrder = _recordCreatedAt(
-            b.rawItem,
-          ).compareTo(_recordCreatedAt(a.rawItem));
-          if (createdOrder != 0) return createdOrder;
-          final idOrder = _recordId(b.rawItem).compareTo(_recordId(a.rawItem));
-          return idOrder != 0 ? idOrder : a.type.compareTo(b.type);
-        });
-
-    final filteredItems = timelineItems
-        .where(
-          (item) =>
-              _selectedTimelineFilter == '全部' ||
-              item.type == _selectedTimelineFilter,
-        )
-        .toList();
-    final months = <String, Map<String, List<_DetailTimelineItem>>>{};
-    for (final item in filteredItems) {
-      final day = formatDateYmd(item.date);
-      (months
-              .putIfAbsent(day.substring(0, 7), () => {})
-              .putIfAbsent(day, () => []))
-          .add(item);
-    }
-    _channelMonths = [
-      for (final month in months.entries)
-        _ChannelMonth(month.key, [
-          for (final day in month.value.entries)
-            _ChannelDay(day.key, day.value),
-        ]),
-    ];
+  Widget _buildTimelineTab(ThemeData theme, List<PhotoEntry> projectPhotos) {
+    _channelMonths = _records.months;
     if (!_directoryInitialized &&
         _channelMonths.isNotEmpty &&
         !_sourcesLoading &&
@@ -1188,7 +1039,7 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
     final rowIndexes = {
       for (var i = 0; i < rows.length; i++) _channelRowKey(rows[i].row): i,
     };
-    return filteredItems.isEmpty
+    return _channelMonths.isEmpty
         ? _emptyTab(
             title: _selectedTimelineFilter == '全部' ? '开始记录这个项目' : '暂无这类记录',
             message: _selectedTimelineFilter == '全部'
@@ -1209,10 +1060,12 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
                 final row = entry.row;
                 final isLastInMonth =
                     index == rows.length - 1 ||
-                    rows[index + 1].row is _ChannelMonth;
-                if (row is _ChannelMonth || row is _ChannelDay) {
-                  final isMonth = row is _ChannelMonth;
-                  final dateKey = isMonth ? row.key : (row as _ChannelDay).key;
+                    rows[index + 1].row is ProjectChannelMonth;
+                if (row is ProjectChannelMonth || row is ProjectChannelDay) {
+                  final isMonth = row is ProjectChannelMonth;
+                  final dateKey = isMonth
+                      ? row.key
+                      : (row as ProjectChannelDay).key;
                   final expanded = (isMonth ? _expandedMonths : _expandedDays)
                       .contains(dateKey);
                   return ProjectChannelOutlineRow(
@@ -1230,7 +1083,7 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
                           : ProjectChannelDateLevel.day,
                       recordCount: isMonth
                           ? row.recordCount
-                          : (row as _ChannelDay).items.length,
+                          : (row as ProjectChannelDay).items.length,
                       dayCount: isMonth ? row.days.length : null,
                       expanded: expanded,
                       onToggle: () => setState(() {
@@ -1241,7 +1094,10 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
                     ),
                   );
                 }
-                final item = row as _DetailTimelineItem;
+                final item = _describeChannelItem(
+                  theme,
+                  (row as ProjectChannelItem).record,
+                );
                 return ProjectChannelOutlineRow(
                   key: _channelRowKey(row),
                   level: ProjectChannelOutlineLevel.record,
@@ -1268,30 +1124,109 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
   }
 
   ValueKey<String> _channelRowKey(Object row) => ValueKey(switch (row) {
-    _ChannelMonth month => 'channel-month-${month.key}',
-    _ChannelDay day => 'channel-day-${day.key}',
-    _DetailTimelineItem item =>
-      'activity-${item.type}-${_recordId(item.rawItem)}',
+    ProjectChannelMonth month => 'channel-month-${month.key}',
+    ProjectChannelDay day => 'channel-day-${day.key}',
+    ProjectChannelItem item => item.key,
     _ => throw StateError('Unsupported channel row'),
   });
 
-  int _recordId(Object record) => switch (record) {
-    PhotoEntry e => e.id,
-    ExpenseRecordEntry e => e.id,
-    EvidenceEntry e => e.id,
-    WorkLogEntry e => e.id,
-    ProjectNoteEntry e => e.id,
-    _ => 0,
-  };
-
-  DateTime _recordCreatedAt(Object record) => switch (record) {
-    PhotoEntry e => e.createdAt,
-    ExpenseRecordEntry e => e.createdAt ?? e.expenseDate,
-    EvidenceEntry e => e.createdAt ?? e.evidenceDate,
-    WorkLogEntry e => e.createdAt ?? e.date,
-    ProjectNoteEntry e => e.createdAt,
-    _ => DateTime(1900),
-  };
+  // Format only visible records; the cached directory contains domain data.
+  _DetailTimelineItem _describeChannelItem(ThemeData theme, Object record) {
+    switch (record) {
+      case ProjectNoteEntry note:
+        return _DetailTimelineItem(
+          date: note.date,
+          type: '文字',
+          title: '文字记录',
+          subtitle: note.projectStageName?.trim().isNotEmpty == true
+              ? note.projectStageName!.trim()
+              : '未分阶段',
+          content: note.content,
+          icon: Icons.edit_note_rounded,
+          iconColor: theme.colorScheme.primary,
+          rawItem: note,
+        );
+      case PhotoEntry photo:
+        return _DetailTimelineItem(
+          date: photo.capturedAt ?? photo.createdAt,
+          type: '照片',
+          title: photo.deviceName?.trim().isNotEmpty == true
+              ? photo.deviceName!.trim()
+              : photo.fileName,
+          content: photo.description,
+          subtitle: [
+            photo.deviceName ?? '项目照片',
+            if (photo.projectStageName?.isNotEmpty == true)
+              photo.projectStageName!,
+          ].join(' · '),
+          icon: Icons.photo_library_rounded,
+          iconColor: theme.colorScheme.primary,
+          rawItem: photo,
+        );
+      case ExpenseRecordEntry expense:
+        return _DetailTimelineItem(
+          date: expense.expenseDate,
+          type: '费用',
+          title: expense.merchant?.trim().isNotEmpty == true
+              ? expense.merchant!.trim()
+              : expense.category.label,
+          subtitle: [
+            expense.category.label,
+            if (expense.projectStageName?.trim().isNotEmpty == true)
+              expense.projectStageName!.trim(),
+            projectAmount(expense.amount, expense.currency),
+          ].join(' · '),
+          amount: expense.amount,
+          content: expense.note,
+          icon: Icons.payments_rounded,
+          iconColor: theme.semanticColors.success,
+          rawItem: expense,
+        );
+      case EvidenceEntry evidence:
+        final legacy = legacyEvidenceFromEntry(evidence);
+        return _DetailTimelineItem(
+          date: evidence.evidenceDate,
+          type: '凭证',
+          title: evidenceDisplayTitle(legacy),
+          subtitle: [
+            evidenceDisplaySubtitle(legacy),
+            if (evidence.projectStageName?.trim().isNotEmpty == true)
+              evidence.projectStageName!.trim(),
+            evidence.status.label,
+            if ((evidence.amount ?? 0) > 0)
+              projectAmount(evidence.amount ?? 0, evidence.currency),
+          ].join(' · '),
+          amount: evidence.amount,
+          content: evidence.note,
+          icon: Icons.receipt_long_rounded,
+          iconColor: theme.colorScheme.tertiary,
+          rawItem: evidence,
+        );
+      case WorkLogEntry trip:
+        return _DetailTimelineItem(
+          date: trip.date,
+          type: '出差',
+          title: trip.location?.trim().isNotEmpty == true
+              ? trip.location!.trim()
+              : '出差记录',
+          subtitle: [
+            if (trip.transport?.trim().isNotEmpty == true)
+              trip.transport!.trim(),
+            if (trip.projectStageName?.trim().isNotEmpty == true)
+              trip.projectStageName!.trim(),
+            if ((trip.expenses ?? 0) > 0) formatMoney(trip.expenses ?? 0),
+            trip.isReimbursed ? '已报销' : '未报销',
+          ].join(' · '),
+          amount: trip.expenses,
+          content: trip.note,
+          icon: Icons.luggage_rounded,
+          iconColor: theme.semanticColors.warning,
+          rawItem: trip,
+        );
+      default:
+        throw StateError('Unsupported project record');
+    }
+  }
 
   Widget _recordRow({
     Key? key,
@@ -2233,22 +2168,6 @@ class _ChannelOutlineEntry {
     this.hasFollowingDay = false,
     this.continuesDay = false,
   });
-}
-
-class _ChannelMonth {
-  final String key;
-  final List<_ChannelDay> days;
-
-  _ChannelMonth(this.key, this.days);
-
-  int get recordCount => days.fold(0, (total, day) => total + day.items.length);
-}
-
-class _ChannelDay {
-  final String key;
-  final List<_DetailTimelineItem> items;
-
-  _ChannelDay(this.key, this.items);
 }
 
 class _DetailTimelineItem {

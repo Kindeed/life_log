@@ -20,6 +20,8 @@ import 'package:life_log/features/work_log/data/work_log_model.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:life_log/features/photo/data/photo_model.dart';
+import 'package:life_log/features/photo/data/photo_operation_context.dart';
+import 'package:life_log/features/photo/data/photo_project_resolver.dart';
 import 'package:life_log/features/project/data/project_dao.dart';
 import 'package:life_log/features/project/data/project_cascade_delete_result.dart';
 import 'package:life_log/features/evidence/data/evidence_dao.dart';
@@ -1354,14 +1356,230 @@ class DbService {
 
   // --- 照片系统 Photo ---
 
+  int get photoSessionEpoch => serviceLocator.isRegistered<AuthService>()
+      ? serviceLocator<AuthService>().sessionEpoch
+      : 0;
+
+  Future<void> _photoOperationTail = Future.value();
+
+  PhotoOperationContext capturePhotoContext() => PhotoOperationContext(
+    database: isar,
+    databaseGeneration: databaseGeneration,
+    ownerUserId: currentOwnerUserId,
+    sessionEpoch: photoSessionEpoch,
+  );
+
+  void checkPhotoContext(PhotoOperationContext context) {
+    if (_restoringDatabase ||
+        !identical(context.database, isar) ||
+        context.databaseGeneration != databaseGeneration ||
+        context.ownerUserId != currentOwnerUserId ||
+        context.sessionEpoch != photoSessionEpoch) {
+      throw const PhotoOperationInvalidated();
+    }
+  }
+
+  /// Restore waits for file work as well as the local transaction. A restore
+  /// invalidates the context before waiting, so a suspended operation cannot
+  /// commit its old snapshot into the replacement database.
+  Future<T> protectPhotoOperation<T>(
+    PhotoOperationContext context,
+    Future<T> Function() operation,
+  ) async {
+    checkPhotoContext(context);
+    final completion = Completer<void>();
+    _activeWrites.add(completion.future);
+    try {
+      // Share ordering across repository instances so recovery cannot remove
+      // another instance's copied file before its database insert commits.
+      final result = _photoOperationTail.then((_) {
+        checkPhotoContext(context);
+        return operation();
+      });
+      _photoOperationTail = result.then<void>(
+        (_) {},
+        onError: (Object _, StackTrace _) {},
+      );
+      return await result;
+    } finally {
+      _activeWrites.remove(completion.future);
+      completion.complete();
+    }
+  }
+
+  bool _samePhotoIdentity(PhotoItem live, PhotoItem expected) =>
+      live.ownerUserId == expected.ownerUserId &&
+      live.createdAt == expected.createdAt &&
+      live.filePath == expected.filePath;
+
+  Future<PhotoLinkedProject> resolvePhotoProject(
+    String name, {
+    int? projectId,
+    required PhotoOperationContext context,
+  }) => _writeTxn(() async {
+    checkPhotoContext(context);
+    final normalized = name.trim().isEmpty ? 'DefaultProject' : name.trim();
+    Project? project;
+    if (projectId != null) {
+      project = await isar.projects.get(projectId);
+      if (project == null ||
+          project.deletedAt != null ||
+          !_isVisibleToCurrentUser(project.ownerUserId)) {
+        throw StateError('项目已不存在或不属于当前账号，请重新选择项目');
+      }
+    } else {
+      final candidates = await isar.projects
+          .filter()
+          .nameEqualTo(normalized, caseSensitive: false)
+          .deletedAtIsNull()
+          .sortByUpdatedAtDesc()
+          .findAll();
+      for (final candidate in candidates) {
+        if (_isVisibleToCurrentUser(candidate.ownerUserId)) {
+          project = candidate;
+          break;
+        }
+      }
+      if (project == null) {
+        checkPhotoContext(context);
+        final now = DateTime.now();
+        project = Project()
+          ..name = normalized
+          ..ownerUserId = context.ownerUserId
+          ..createdAt = now
+          ..updatedAt = now;
+        project.id = await isar.projects.put(project);
+      }
+    }
+    checkPhotoContext(context);
+    return PhotoLinkedProject(
+      id: project.id,
+      name: project.name,
+      createdAt: project.createdAt,
+    );
+  });
+
+  Future<void> createPhoto(
+    PhotoItem photo,
+    PhotoLinkedProject expectedProject,
+    PhotoOperationContext context,
+  ) => _writeTxn(() async {
+    checkPhotoContext(context);
+    final parent = await isar.projects.get(expectedProject.id);
+    if (parent == null ||
+        parent.deletedAt != null ||
+        !_isVisibleToCurrentUser(parent.ownerUserId) ||
+        (expectedProject.createdAt != null &&
+            parent.createdAt != expectedProject.createdAt)) {
+      throw StateError('项目已发生变化，请重新选择项目');
+    }
+    checkPhotoContext(context);
+    photo
+      ..id = Isar.autoIncrement
+      ..ownerUserId = context.ownerUserId
+      ..projectId = parent.id
+      ..projectName = parent.name;
+    photo.id = await isar.photoItems.put(photo);
+    checkPhotoContext(context);
+  });
+
+  Future<PhotoItem> updatePhotoDescription(
+    PhotoItem expected,
+    String description,
+    PhotoOperationContext context,
+  ) => _writeTxn(() async {
+    checkPhotoContext(context);
+    final live = await isar.photoItems.get(expected.id);
+    if (live == null ||
+        !_isVisibleToCurrentUser(live.ownerUserId) ||
+        !_samePhotoIdentity(live, expected)) {
+      throw StateError('照片已发生变化，请重新打开后重试');
+    }
+    live.description = description;
+    checkPhotoContext(context);
+    await isar.photoItems.put(live);
+    checkPhotoContext(context);
+    return live;
+  });
+
+  Future<void> deletePhotoSnapshot(
+    PhotoItem expected,
+    PhotoOperationContext context,
+  ) => _writeTxn(() async {
+    checkPhotoContext(context);
+    final live = await isar.photoItems.get(expected.id);
+    if (live == null) return;
+    if (!_isVisibleToCurrentUser(live.ownerUserId) ||
+        !_samePhotoIdentity(live, expected)) {
+      throw StateError('照片已发生变化，请重新打开后重试');
+    }
+    checkPhotoContext(context);
+    await isar.photoItems.delete(live.id);
+    checkPhotoContext(context);
+  });
+
+  Future<bool> isPhotoPathReferenced(
+    String path,
+    PhotoOperationContext context,
+  ) async {
+    checkPhotoContext(context);
+    // A shared file must survive even when only another account references it.
+    final paths = await isar.photoItems.where().filePathProperty().findAll();
+    checkPhotoContext(context);
+    // Legacy/backup records can spell the same path with different separators
+    // or redundant segments. A cleanup must retain these references as well.
+    if (paths.any((candidate) => p.equals(candidate, path))) return true;
+    if (paths.isEmpty) return false;
+    try {
+      final physicalPath = await _physicalPhotoPath(path);
+      checkPhotoContext(context);
+      for (final candidate in paths) {
+        final physicalCandidate = await _physicalPhotoPath(candidate);
+        checkPhotoContext(context);
+        if (p.equals(physicalCandidate, physicalPath)) return true;
+      }
+      return false;
+    } on FileSystemException {
+      // An unreadable/dangling reference is not proof that a file is orphaned.
+      // Keep the cleanup intent pending, so a later read retries once the
+      // reference can be resolved; this is not a confirmed live reference.
+      checkPhotoContext(context);
+      rethrow;
+    }
+  }
+
+  Future<String> _physicalPhotoPath(String path) async {
+    final normalized = p.normalize(p.absolute(path));
+    var ancestor = normalized;
+    while (await FileSystemEntity.type(ancestor, followLinks: false) ==
+        FileSystemEntityType.notFound) {
+      final parent = p.dirname(ancestor);
+      if (p.equals(parent, ancestor)) {
+        throw FileSystemException('照片路径无法解析', path);
+      }
+      ancestor = parent;
+    }
+    final canonical = await File(ancestor).resolveSymbolicLinks();
+    return p.equals(ancestor, normalized)
+        ? canonical
+        : p.normalize(
+            p.join(canonical, p.relative(normalized, from: ancestor)),
+          );
+  }
+
   Future<List<PhotoItem>> getAllPhotos() async {
+    final context = capturePhotoContext();
     final photos = await isar.photoItems
-        .where()
+        .filter()
+        .group(
+          (q) => q.ownerUserIdIsNull().or().ownerUserIdEqualTo(
+            context.ownerUserId,
+          ),
+        )
         .sortByCreatedAtDesc()
         .findAll();
-    return photos
-        .where((photo) => _isVisibleToCurrentUser(photo.ownerUserId))
-        .toList();
+    checkPhotoContext(context);
+    return photos;
   }
 
   Future<PhotoItem?> getPhoto(int id) async {

@@ -5,6 +5,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:life_log/common/utils/date_utils.dart';
 import 'package:life_log/core/errors/app_failure.dart';
 import 'package:life_log/core/state/coalesced_refresh.dart';
+import 'package:life_log/core/state/latest_read_gate.dart';
 import 'package:life_log/features/expense/application/load_expense_record_entries.dart';
 import 'package:life_log/features/expense/application/watch_expense_record_entries.dart';
 import 'package:life_log/features/expense/domain/entities/expense_record_entry.dart';
@@ -98,9 +99,9 @@ final class ExpenseRecordCubit extends Cubit<ExpenseRecordState> {
   final LoadExpenseRecordEntries _loadEntries;
   final WatchExpenseRecordEntries _watchEntries;
   final DateTime Function() _now;
-  int _loadRequestId = 0;
+  final _reads = LatestReadGate();
   StreamSubscription<void>? _entriesSubscription;
-  late final _watchRefresh = CoalescedRefresh(
+  late var _watchRefresh = CoalescedRefresh(
     refresh: () => loadEntries(background: true),
   );
 
@@ -122,31 +123,60 @@ final class ExpenseRecordCubit extends Cubit<ExpenseRecordState> {
     });
   }
 
+  int get readRevision => _reads.version;
+  Future<void> get readsSettled => _reads.settled;
+
+  void clearForAccountChange() {
+    if (isClosed || _reads.isDisposed) return;
+    _reads.invalidate();
+    _watchRefresh.dispose();
+    _watchRefresh = CoalescedRefresh(
+      refresh: () => loadEntries(background: true),
+    );
+    emit(
+      ExpenseRecordState.ready(
+        entries: const [],
+        referenceDay: _now(),
+        status: ExpenseRecordStatus.loading,
+      ),
+    );
+  }
+
   Future<void> loadEntries({bool background = false}) async {
-    if (isClosed) return;
-    final requestId = ++_loadRequestId;
+    if (isClosed || _reads.isDisposed) return;
+    final requestId = _reads.begin();
     if (!background || state.status != ExpenseRecordStatus.ready) {
       emit(
         state.copyWith(status: ExpenseRecordStatus.loading, clearFailure: true),
       );
     }
 
-    final result = await _loadEntries();
-    if (isClosed || requestId != _loadRequestId) return;
-    result.when(
-      success: (entries) {
-        emit(ExpenseRecordState.ready(entries: entries, referenceDay: _now()));
-      },
-      failure: (failure) {
-        emit(
-          state.copyWith(status: ExpenseRecordStatus.failure, failure: failure),
-        );
-      },
-    );
+    try {
+      final result = await _loadEntries();
+      if (isClosed || !_reads.isCurrent(requestId)) return;
+      result.when(
+        success: (entries) {
+          emit(
+            ExpenseRecordState.ready(entries: entries, referenceDay: _now()),
+          );
+        },
+        failure: (failure) {
+          emit(
+            state.copyWith(
+              status: ExpenseRecordStatus.failure,
+              failure: failure,
+            ),
+          );
+        },
+      );
+    } finally {
+      _reads.finish(requestId);
+    }
   }
 
   @override
   Future<void> close() async {
+    _reads.dispose();
     _watchRefresh.dispose();
     await _entriesSubscription?.cancel();
     return super.close();

@@ -81,7 +81,8 @@ flutter build apk --debug \
 
 - `build.yml`：推送 `v*` tag 后构建 release APK 并上传 GitHub Release。
 - `test-apk.yml`：手动触发测试 APK 构建。
-- 两个 workflow 默认要求 Supabase secrets 存在，避免产出无法登录同步的云版本 APK。
+- `ci-main-apk.yml`：推送 `main` 或手动触发后构建 debug APK，保存为 Actions artifact。
+- 三个 workflow 默认要求 Supabase secrets 存在，避免产出无法登录同步的云版本 APK。
 - release APK 必须使用正式 keystore 签名；缺少签名 secrets 或本地 `android/key.properties` 时构建失败。
 
 ## 维护说明

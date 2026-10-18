@@ -4,6 +4,7 @@ import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:life_log/core/errors/app_failure.dart';
 import 'package:life_log/core/state/coalesced_refresh.dart';
+import 'package:life_log/core/state/latest_read_gate.dart';
 import 'package:life_log/features/evidence/application/load_evidence_entries.dart';
 import 'package:life_log/features/evidence/application/watch_evidence_entries.dart';
 import 'package:life_log/features/evidence/domain/entities/evidence_entry.dart';
@@ -196,9 +197,9 @@ final class EvidenceState extends Equatable {
 final class EvidenceCubit extends Cubit<EvidenceState> {
   final LoadEvidenceEntries _loadEntries;
   final WatchEvidenceEntries _watchEntries;
-  int _loadRequestId = 0;
+  final _reads = LatestReadGate();
   StreamSubscription<void>? _entriesSubscription;
-  late final _watchRefresh = CoalescedRefresh(
+  late var _watchRefresh = CoalescedRefresh(
     refresh: () => loadEntries(background: true),
   );
 
@@ -218,29 +219,55 @@ final class EvidenceCubit extends Cubit<EvidenceState> {
     });
   }
 
+  int get readRevision => _reads.version;
+  Future<void> get readsSettled => _reads.settled;
+
+  void clearForAccountChange() {
+    if (isClosed || _reads.isDisposed) return;
+    _reads.invalidate();
+    _watchRefresh.dispose();
+    _watchRefresh = CoalescedRefresh(
+      refresh: () => loadEntries(background: true),
+    );
+    emit(
+      EvidenceState.ready(
+        entries: const [],
+        searchQuery: state.searchQuery,
+        sortMode: state.sortMode,
+        status: EvidenceStatus.loading,
+      ),
+    );
+  }
+
   Future<void> loadEntries({bool background = false}) async {
-    if (isClosed) return;
-    final requestId = ++_loadRequestId;
+    if (isClosed || _reads.isDisposed) return;
+    final requestId = _reads.begin();
     if (!background || state.status != EvidenceStatus.ready) {
       emit(state.copyWith(status: EvidenceStatus.loading, clearFailure: true));
     }
 
-    final result = await _loadEntries();
-    if (isClosed || requestId != _loadRequestId) return;
-    result.when(
-      success: (entries) {
-        emit(
-          EvidenceState.ready(
-            entries: entries,
-            searchQuery: state.searchQuery,
-            sortMode: state.sortMode,
-          ),
-        );
-      },
-      failure: (failure) {
-        emit(state.copyWith(status: EvidenceStatus.failure, failure: failure));
-      },
-    );
+    try {
+      final result = await _loadEntries();
+      if (isClosed || !_reads.isCurrent(requestId)) return;
+      result.when(
+        success: (entries) {
+          emit(
+            EvidenceState.ready(
+              entries: entries,
+              searchQuery: state.searchQuery,
+              sortMode: state.sortMode,
+            ),
+          );
+        },
+        failure: (failure) {
+          emit(
+            state.copyWith(status: EvidenceStatus.failure, failure: failure),
+          );
+        },
+      );
+    } finally {
+      _reads.finish(requestId);
+    }
   }
 
   void updateSearch(String value) {
@@ -265,6 +292,7 @@ final class EvidenceCubit extends Cubit<EvidenceState> {
 
   @override
   Future<void> close() async {
+    _reads.dispose();
     _watchRefresh.dispose();
     await _entriesSubscription?.cancel();
     return super.close();

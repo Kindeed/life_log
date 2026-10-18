@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:life_log/features/photo/data/photo_file_store.dart';
+import 'package:life_log/features/photo/data/photo_deletion_journal.dart';
+import 'package:life_log/features/photo/data/photo_operation_context.dart';
 import 'package:life_log/features/photo/data/photo_local_data_source.dart';
 import 'package:life_log/features/photo/data/photo_model.dart';
 import 'package:life_log/features/photo/data/photo_project_resolver.dart';
@@ -152,6 +154,7 @@ void main() {
         localDataSource: local,
         projectResolver: _PhotoProjectResolverFake(),
         fileStore: fileStore,
+        deletionJournal: _Journal(),
       );
 
       await expectLater(
@@ -175,6 +178,7 @@ void main() {
           localDataSource: local,
           projectResolver: _PhotoProjectResolverFake(),
           fileStore: _PhotoFileStoreFake(),
+          deletionJournal: _Journal(),
         );
         final capturedAt = DateTime(2026, 5, 9, 8, 30);
 
@@ -201,22 +205,26 @@ void main() {
       },
     );
 
-    test('does not delete photo row when file deletion fails', () async {
-      final photo = _photo(id: 7, path: 'C:/app/photo.jpg');
-      final local = _PhotoLocalDataSourceFake(photosById: {7: photo});
-      final fileStore = _PhotoFileStoreFake(
-        deleteIfExistsError: StateError('delete down'),
-      );
-      final repository = PhotoRepository(
-        localDataSource: local,
-        projectResolver: _PhotoProjectResolverFake(),
-        fileStore: fileStore,
-      );
+    test(
+      'retains durable cleanup when file deletion fails after local commit',
+      () async {
+        final photo = _photo(id: 7, path: 'C:/app/photo.jpg');
+        final local = _PhotoLocalDataSourceFake(photosById: {7: photo});
+        final fileStore = _PhotoFileStoreFake(
+          deleteIfExistsError: StateError('delete down'),
+        );
+        final repository = PhotoRepository(
+          localDataSource: local,
+          projectResolver: _PhotoProjectResolverFake(),
+          fileStore: fileStore,
+          deletionJournal: _Journal(),
+        );
 
-      await expectLater(repository.deletePhotos([photo]), throwsStateError);
+        await repository.deletePhotos([photo]);
 
-      expect(local.deletedIds, isEmpty);
-    });
+        expect(local.deletedIds, [7]);
+      },
+    );
   });
 }
 
@@ -240,6 +248,45 @@ final class _PhotoLocalDataSourceFake implements PhotoLocalDataSource {
     : photosById = photosById ?? {};
 
   @override
+  PhotoOperationContext captureContext() => PhotoOperationContext(
+    database: this,
+    databaseGeneration: 0,
+    ownerUserId: null,
+    sessionEpoch: 0,
+  );
+  @override
+  void checkContext(PhotoOperationContext context) {}
+  @override
+  Future<T> protectOperation<T>(
+    PhotoOperationContext context,
+    Future<T> Function() operation,
+  ) => operation();
+  @override
+  Future<void> createPhoto(
+    PhotoItem photo,
+    PhotoLinkedProject project,
+    PhotoOperationContext context,
+  ) => addPhoto(photo);
+  @override
+  Future<PhotoItem> updateDescription(
+    PhotoItem expected,
+    String description,
+    PhotoOperationContext context,
+  ) async => throw UnimplementedError();
+  @override
+  Future<void> deletePhotoSnapshot(
+    PhotoItem expected,
+    PhotoOperationContext context,
+  ) => deletePhoto(expected.id);
+  @override
+  Future<bool> isPathReferenced(
+    String path,
+    PhotoOperationContext context,
+  ) async =>
+      photosById.values.any((photo) => photo.filePath == path) ||
+      addedPhotos.any((photo) => photo.filePath == path);
+
+  @override
   Future<void> addPhoto(PhotoItem photo) async {
     addedPhotos.add(photo);
   }
@@ -247,6 +294,7 @@ final class _PhotoLocalDataSourceFake implements PhotoLocalDataSource {
   @override
   Future<void> deletePhoto(int id) async {
     deletedIds.add(id);
+    photosById.remove(id);
   }
 
   @override
@@ -270,8 +318,32 @@ final class _PhotoProjectResolverFake implements PhotoProjectResolver {
   Future<PhotoLinkedProject> ensureProject(
     String name, {
     int? projectId,
+    PhotoOperationContext? context,
   }) async {
     return PhotoLinkedProject(id: projectId ?? 1, name: name);
+  }
+}
+
+final class _Journal implements PhotoDeletionJournal {
+  final entries = <PhotoDeletionIntent>[];
+  @override
+  Future<PhotoDeletionIntent> prepare(String path, String? ownerUserId) async {
+    final entry = PhotoDeletionIntent(
+      id: '${entries.length}',
+      path: path,
+      ownerUserId: ownerUserId,
+    );
+    entries.add(entry);
+    return entry;
+  }
+
+  @override
+  Future<List<PhotoDeletionIntent>> pending() async => entries.toList();
+  @override
+  Future<void> validatePath(String path) async {}
+  @override
+  Future<void> complete(PhotoDeletionIntent intent) async {
+    entries.remove(intent);
   }
 }
 

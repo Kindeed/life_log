@@ -92,6 +92,12 @@ all flags and scroll storage. Only expanded records enter the lazy row list.
 Date headings reflow counts below the date at large text sizes, expose expansion
 semantics and honour reduced motion for their arrows.
 
+The channel caches source membership, sorting, stage totals and date groups by
+immutable source snapshot, project scope, stage definitions and account
+generation. Folding only projects visible rows; stage/type filtering reuses
+source membership and sorting. This reduces repeated view work, but does not
+provide database pagination or establish physical-device frame times.
+
 Expanded months form one continuous low-emphasis surface. Month headings own
 the top corners; only the final visible day or record closes the bottom corners.
 Month-to-month spacing stays outside that surface, while record spacing stays
@@ -123,6 +129,27 @@ after their owner/session/database context changes. An account change hides
 the entire old detail until all sources have been read successfully; retry
 must not reveal previous-account rows. A local archive retained after a remote
 deletion allows text/photo additions and shows old accounting/trip rows read-only.
+
+Account changes synchronously clear every source snapshot. Reopening waits for
+the latest reads, including watchers that supersede the initial refresh. Stage
+management protects unfinished name input, added stages and reordered stages
+with the shared discard confirmation; successful save closes without that prompt.
+
+## Statistics source and calendar feedback (2026-10-18)
+
+Work logs, subscriptions, evidence and expenses expose independent loading,
+successful-cache and failure states. Before a source has loaded, do not
+substitute empty/zero values.
+On refresh failure, keep its last successful figures visibly labelled as cached
+and offer a source-specific retry. Combined totals disclose cached inputs.
+Account changes clear source states and reject earlier responses.
+
+The statistics calendar retains seven columns and system text scaling, measuring
+date/status text to determine row height. Narrow large-text layouts place the
+month heading above its controls. Navigation hit regions are at least 48dp;
+calendar states use paired AppStatusColors tokens with 4.5:1 text contrast.
+Abbreviated overtime cells retain their full tooltip and semantics labels.
+Month transitions use the context-aware AppMotion duration for reduced motion.
 
 ## UI Models May Edit
 
