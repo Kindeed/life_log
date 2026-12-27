@@ -55,13 +55,15 @@ class _WorkLogContent extends StatelessWidget {
                   icon: Icons.edit_calendar_rounded,
                   onPressed: () {
                     final state = context.read<WorkLogCubit>().state;
+                    final selectedDay = state.selectedDay;
                     _openLogEdit(
                       context,
-                      selectedDate: state.selectedDay,
+                      selectedDate: selectedDay,
                       existingEntry: _existingWorkEntryForDay(
                         state,
-                        state.selectedDay,
+                        selectedDay,
                       ),
+                      dayEntries: _entriesForDay(state, selectedDay),
                     );
                   },
                 ),
@@ -283,6 +285,7 @@ class _WorkLogContent extends StatelessWidget {
                               context,
                               selectedDate: selectedDate,
                               existingEntry: log,
+                              dayEntries: events,
                             ),
                             onDeleteLog: (log) => _deleteLog(context, log),
                           );
@@ -347,12 +350,14 @@ class _WorkLogContent extends StatelessWidget {
     BuildContext context, {
     required DateTime selectedDate,
     WorkLogEntry? existingEntry,
+    required List<WorkLogEntry> dayEntries,
   }) {
     openWorkLogEditorPage(
       context,
       selectedDate: selectedDate,
       existingEntry: existingEntry,
       initialType: WorkLogEntryType.work,
+      dayEntries: dayEntries,
     );
   }
 
@@ -360,11 +365,13 @@ class _WorkLogContent extends StatelessWidget {
     BuildContext context, {
     required DateTime selectedDate,
     required WorkLogEntry existingEntry,
+    required List<WorkLogEntry> dayEntries,
   }) {
     openWorkLogEditorSheet(
       context,
       selectedDate: selectedDate,
       existingEntry: existingEntry,
+      dayEntries: dayEntries,
     );
   }
 

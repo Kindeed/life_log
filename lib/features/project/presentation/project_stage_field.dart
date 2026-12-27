@@ -33,7 +33,7 @@ class ProjectStageField extends StatelessWidget {
                   : p.name.trim().toLowerCase() ==
                         projectName.trim().toLowerCase(),
             )
-            .firstOrNull;
+            .singleOrNull;
         final values = <String>{
           '',
           ...?project?.stageNames,

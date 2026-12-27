@@ -152,6 +152,14 @@ final class EvidenceEditorState extends Equatable {
 }
 
 final class EvidenceEditorCubit extends Cubit<EvidenceEditorState> {
+  int? _linkedId;
+  String? _linkedSync, _linkedName;
+  void bindProject(String name, int? id, String? sync) {
+    _linkedName = name.trim();
+    _linkedId = id;
+    _linkedSync = sync;
+  }
+
   final SaveEvidenceEntry _saveEntry;
   final DeleteEvidenceEntry _deleteEntry;
 
@@ -392,12 +400,18 @@ final class EvidenceEditorCubit extends Cubit<EvidenceEditorState> {
 
     return EvidenceEntry(
       id: state.existingEntry?.id ?? 0,
+      createdAt: state.existingEntry?.createdAt,
+      updatedAt: state.existingEntry?.updatedAt,
       projectName: projectName,
       projectId: projectName == state.existingEntry?.projectName.trim()
           ? state.existingEntry?.projectId
+          : projectName == _linkedName
+          ? _linkedId
           : null,
       projectSyncId: projectName == state.existingEntry?.projectName.trim()
           ? state.existingEntry?.projectSyncId
+          : projectName == _linkedName
+          ? _linkedSync
           : null,
       projectStageName: _emptyToNull(state.projectStageName),
       evidenceDate: state.evidenceDate,

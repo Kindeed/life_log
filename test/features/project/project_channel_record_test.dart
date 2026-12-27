@@ -163,7 +163,7 @@ void main() {
         ),
       );
       expect(material.color, theme.colorScheme.surface);
-      expect(material.borderRadius, BorderRadius.circular(AppRadius.sm));
+      expect(material.borderRadius, BorderRadius.circular(AppRadius.md));
       expect(material.elevation, 0);
       expect(
         tester.widget<Text>(find.text('设备维护')).style!.color,

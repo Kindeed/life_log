@@ -6,6 +6,7 @@ class LocalDataMigrationSummary {
   final int projects;
   final int photos;
   final int projectNotes;
+  final int projectPlans;
 
   const LocalDataMigrationSummary({
     required this.workLogs,
@@ -15,6 +16,7 @@ class LocalDataMigrationSummary {
     required this.projects,
     required this.photos,
     this.projectNotes = 0,
+    this.projectPlans = 0,
   });
 
   int get totalCount =>
@@ -24,7 +26,8 @@ class LocalDataMigrationSummary {
       expenseRecords +
       projects +
       photos +
-      projectNotes;
+      projectNotes +
+      projectPlans;
 
   bool get hasData => totalCount > 0;
 }

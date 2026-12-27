@@ -20,6 +20,20 @@ final class EvidenceLinkedProject {
 final class GetItEvidenceProjectLinker implements EvidenceProjectLinker {
   const GetItEvidenceProjectLinker();
 
+  Future<EvidenceLinkedProject> resolve(
+    String name,
+    int? id,
+    String? syncId,
+  ) async {
+    final project = await serviceLocator<ProjectRepository>()
+        .resolveLedgerProject(name, id, syncId);
+    return EvidenceLinkedProject(
+      id: project.id,
+      name: project.name,
+      syncId: project.syncId,
+    );
+  }
+
   @override
   Future<EvidenceLinkedProject> ensureSyncableProject(String name) async {
     final project = await serviceLocator<ProjectRepository>()

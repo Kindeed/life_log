@@ -1,3 +1,7 @@
+import 'package:life_log/features/project/data/project_plan_row.dart';
+import 'package:isar_community/isar.dart';
+import 'package:life_log/features/project/data/project_plan_repository.dart';
+import 'package:life_log/features/project/domain/entities/project_plan.dart';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -49,6 +53,295 @@ void main() {
     await directory.delete(recursive: true);
   });
 
+  test(
+    'P0 plan rows are revisioned, owner scoped and independent of names and photos',
+    () async {
+      var epoch = 4;
+      owner = 'alice';
+      final plans = ProjectPlanRepository(database, () => owner, () => epoch);
+      final other = _project(project.name, syncId: 'second-key');
+      await database.writeTxn(() async {
+        other.id = await database.isar.projects.put(other);
+        await database.isar.photoItems.put(
+          PhotoItem()
+            ..projectId = project.id
+            ..projectName = project.name
+            ..projectStageName = '调试'
+            ..fileName = 'local.jpg'
+            ..filePath = '/local-only/local.jpg'
+            ..dateIndexed = DateTime(2025)
+            ..createdAt = DateTime(2025),
+        );
+      });
+      final p = project.toProjectEntry();
+      final snapshot = plans.identity;
+      final item = PlanItem(
+        projectId: p.id,
+        kind: PlanKind.task,
+        title: '  查验  ',
+        stage: '调试',
+        due: DateTime(2026, 12, 31, 23),
+      );
+      await plans.save(p, item, snapshot);
+      final original = (await plans.read()).single;
+      expect(original.due, DateTime(2026, 12, 31));
+      expect(original.title, '查验');
+      expect(
+        ProjectPlan(other.toProjectEntry(), await plans.read()).tasks,
+        isEmpty,
+      );
+      await expectLater(
+        plans.save(other.toProjectEntry(), original, snapshot),
+        throwsStateError,
+      );
+      await plans.save(
+        p,
+        original.change(title: '更新', removeDue: true),
+        snapshot,
+      );
+      await expectLater(
+        plans.save(p, original, snapshot, remove: true),
+        throwsStateError,
+      );
+      final changed = (await plans.read()).single;
+      expect(changed.due, isNull);
+      expect(changed.revision, 2);
+      owner = 'bob';
+      expect(await plans.read(), isEmpty);
+      await expectLater(
+        plans.save(p, changed, plans.identity),
+        throwsStateError,
+      );
+      owner = 'alice';
+      epoch++;
+      await expectLater(plans.save(p, changed, snapshot), throwsStateError);
+      await plans.save(p, changed, plans.identity, remove: true);
+      expect(await plans.read(), isEmpty);
+      final photo = (await database.isar.photoItems.where().findAll()).single;
+      expect(
+        [photo.projectId, photo.projectStageName, photo.filePath],
+        [project.id, '调试', '/local-only/local.jpg'],
+      );
+    },
+  );
+  test(
+    'P0 phase changes are explicit, unique and consistent with active tasks',
+    () async {
+      final repo = ProjectPlanRepository(database, () => owner, () => 0);
+      final p = project.toProjectEntry();
+      Future<ProjectPlan> load() async => ProjectPlan(p, await repo.read());
+      Future<void> write(PlanItem item) => repo.save(p, item, repo.identity);
+      await write((await load()).setPhase('调试', PhaseState.current));
+      await write((await load()).setPhase('试产', PhaseState.current));
+      expect((await load()).current, '试产');
+      expect((await load()).state('调试'), PhaseState.waiting);
+      final task = PlanItem(
+        projectId: p.id,
+        kind: PlanKind.task,
+        title: '复核',
+        stage: '调试',
+      );
+      await write(task);
+      await expectLater(
+        write((await load()).setPhase('调试', PhaseState.done)),
+        throwsStateError,
+      );
+      await write((await load()).tasks.single.change(done: true));
+      await write((await load()).setPhase('调试', PhaseState.done));
+      expect((await load()).finished, 1);
+      await expectLater(write(task), throwsStateError);
+      await expectLater(
+        write((await load()).tasks.single.change(done: false)),
+        throwsStateError,
+      );
+      await write((await load()).setPhase('调试', PhaseState.waiting));
+      await write((await load()).tasks.single.change(done: false));
+      final staff = PlanItem(
+        projectId: p.id,
+        kind: PlanKind.staffing,
+        staffing: 6,
+      );
+      await write(staff);
+      expect((await load()).staff!.staffing, 6);
+      await expectLater(write(staff), throwsStateError);
+      await write((await load()).staff!.change(clearStaffing: true));
+      expect((await load()).staff!.staffing, isNull);
+      await database.writeTxn(() async {
+        project.stageNames = ['试产'];
+        await database.isar.projects.put(project);
+      });
+      await expectLater(write(task), throwsStateError);
+      await write((await load()).tasks.single.change(title: '历史阶段仍可查'));
+      expect((await load()).tasks.single.stage, '调试');
+      expect((await load()).phases.containsKey('调试'), isTrue);
+    },
+  );
+  test('P0 cloud tombstone retains a local plan even without a note', () async {
+    final db = await DbService().initWithDatabaseForTest(database);
+    final repo = ProjectPlanRepository(database, () => owner, () => 0);
+    await database.writeTxn(() async {
+      project
+        ..remoteId = 55
+        ..remoteVersion = 4
+        ..isDirty = false;
+      await database.isar.projects.put(project);
+    });
+    final task = PlanItem(
+      projectId: project.id,
+      kind: PlanKind.task,
+      title: '只留本机',
+    );
+    await repo.save(project.toProjectEntry(), task, repo.identity);
+    expect((await db.countUnownedRecords()).projectPlans, 1);
+    await db.syncRemoteProjectToLocal({
+      'id': 55,
+      'sync_id': project.syncId,
+      'name': project.name,
+      'version': 5,
+      'updated_at': '2026-10-11T12:00:00Z',
+      'deleted_at': '2026-10-11T12:00:00Z',
+    });
+    final archive = (await db.getProject(project.id))!;
+    expect(archive.isLocalArchive, isTrue);
+    expect((await repo.read()).single.title, '只留本机');
+    await expectLater(
+      repo.save(archive.toProjectEntry(), task, repo.identity),
+      throwsStateError,
+    );
+    expect(await db.getAllProjectsForSync(), isEmpty);
+  });
+  test(
+    'P0 foreign plan protects a local parent when clearing unowned rows',
+    () async {
+      final db = await _OwnerDb(() => owner).initWithDatabaseForTest(database);
+      final repo = ProjectPlanRepository(database, () => owner, () => 0);
+      owner = 'alice';
+      await repo.save(
+        project.toProjectEntry(),
+        PlanItem(projectId: project.id, kind: PlanKind.task, title: '保留'),
+        repo.identity,
+      );
+      owner = null;
+      await db.deleteUnownedRecords();
+      expect(await database.isar.projects.get(project.id), isNotNull);
+      expect(await repo.read(), isEmpty);
+      owner = 'alice';
+      expect((await repo.read()).single.title, '保留');
+    },
+  );
+  test(
+    'P0 deliberate project deletion retains work, trips and local photos',
+    () async {
+      final db = await _OwnerDb(() => owner).initWithDatabaseForTest(database);
+      final repo = ProjectPlanRepository(database, () => owner, () => 0);
+      await repo.save(
+        project.toProjectEntry(),
+        PlanItem(projectId: project.id, kind: PlanKind.task, title: '待办'),
+        repo.identity,
+      );
+      await database.writeTxn(() async {
+        for (final type in [LogType.work, LogType.businessTrip]) {
+          await database.isar.workLogs.put(
+            WorkLog()
+              ..type = type
+              ..date = DateTime(2025, 6, 7)
+              ..note = '保留原历史'
+              ..projectId = project.id
+              ..projectName = project.name
+              ..projectSyncId = project.syncId
+              ..projectStageName = '调试',
+          );
+        }
+        await database.isar.workLogs.put(
+          WorkLog()
+            ..type = LogType.work
+            ..date = DateTime(2025, 6, 7)
+            ..projectId = 99
+            ..projectName = project.name
+            ..projectSyncId = 'other'
+            ..note = '同名项目仍关联',
+        );
+        await database.isar.photoItems.put(
+          PhotoItem()
+            ..projectId = project.id
+            ..projectName = project.name
+            ..fileName = 'local.jpg'
+            ..filePath = '/local-only/local.jpg'
+            ..dateIndexed = DateTime(2025)
+            ..createdAt = DateTime(2025),
+        );
+      });
+      await db.deleteProjectCascade(
+        projectId: project.id,
+        projectName: project.name,
+      );
+      final logs = await database.isar.workLogs.where().findAll();
+      expect(logs, hasLength(3));
+      for (final log in logs.where((item) => item.note == '保留原历史')) {
+        expect([
+          log.projectId,
+          log.projectName,
+          log.projectSyncId,
+          log.projectStageName,
+          log.deletedAt,
+        ], everyElement(isNull));
+      }
+      expect(logs.singleWhere((e) => e.note == '同名项目仍关联').projectId, 99);
+      expect(await database.isar.projectPlanRows.count(), 0);
+      final photo = (await database.isar.photoItems.where().findAll()).single;
+      expect(photo.projectId, isNull);
+      expect(photo.filePath, '/local-only/local.jpg');
+    },
+  );
+
+  test('P0 unowned plan transfers with its parent and stays local', () async {
+    final db = await _OwnerDb(() => owner).initWithDatabaseForTest(database);
+    final repo = ProjectPlanRepository(database, () => owner, () => 0);
+    await repo.save(
+      project.toProjectEntry(),
+      PlanItem(projectId: project.id, kind: PlanKind.staffing, staffing: 8),
+      repo.identity,
+    );
+    await db.claimUnownedRecordsForOwnerForTest('alice');
+    expect((await db.countUnownedRecords()).projectPlans, 0);
+    expect(await repo.read(), isEmpty);
+    owner = 'alice';
+    expect((await repo.read()).single.staffing, 8);
+    owner = 'bob';
+    expect(await repo.read(), isEmpty);
+  });
+  test(
+    'explicit rename checks the live name and protects local photo links',
+    () async {
+      final db = await _OwnerDb(() => null).initWithDatabaseForTest(database);
+      final next = DbService.snapshotProject(project)..name = '新设备项目';
+      await expectLater(
+        db.addProject(next, renameFrom: '已过期'),
+        throwsStateError,
+      );
+      await db.addProject(next, renameFrom: project.name);
+      expect((await database.isar.projects.get(project.id))!.name, next.name);
+      final photo = PhotoItem()
+        ..projectId = project.id
+        ..projectName = next.name
+        ..fileName = 'local.jpg'
+        ..filePath = '/local-only/local.jpg'
+        ..dateIndexed = DateTime(2026)
+        ..createdAt = DateTime(2026);
+      await database.writeTxn(() async {
+        photo.id = await database.isar.photoItems.put(photo);
+      });
+      final changed = DbService.snapshotProject(next)..name = '再次修改';
+      await expectLater(
+        db.addProject(changed, renameFrom: next.name),
+        throwsStateError,
+      );
+      expect((await database.isar.projects.get(project.id))!.name, next.name);
+      final preserved = await database.isar.photoItems.get(photo.id);
+      expect(preserved!.filePath, photo.filePath);
+      expect(preserved.projectName, next.name);
+    },
+  );
   test(
     'persists a dated phase note and edits preserve creation time',
     () async {
@@ -104,6 +397,11 @@ void main() {
     });
     final saved = await repository.saveEntry(_entry(project, '设备一记录'));
     await repository.saveEntry(_entry(other, '设备二记录'));
+    final directory = await repository.readDirectoryNotes();
+    expect(
+      {for (final note in directory) note.projectId: note.content},
+      {project.id: '设备一记录', other.id: '设备二记录'},
+    );
     expect(
       (await repository.getEntries(
         _scope(project),
@@ -185,11 +483,18 @@ void main() {
       final b = await repository.saveEntry(_entry(project, 'B记录'));
       owner = null;
       final local = await repository.saveEntry(_entry(project, '本地记录'));
+      expect((await repository.readDirectoryNotes()).map((e) => e.id), [
+        local.id,
+      ]);
       expect(
         (await repository.getEntries(_scope(project))).map((entry) => entry.id),
         [local.id],
       );
       owner = 'owner-a';
+      expect((await repository.readDirectoryNotes()).map((e) => e.id).toSet(), {
+        a.id,
+        local.id,
+      });
       expect(
         (await repository.getEntries(
           _scope(project),

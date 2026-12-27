@@ -45,9 +45,14 @@ class ExpenseRecordRepository {
     validateExpenseRecord(record);
     record.syncId = ensureSyncId(record.syncId);
     if (record.projectName?.trim().isNotEmpty == true) {
-      final project = await _projectLinker.ensureSyncableProject(
-        record.projectName!.trim(),
-      );
+      final linker = _projectLinker;
+      final project = linker is GetItExpenseRecordProjectLinker
+          ? await linker.resolve(
+              record.projectName!.trim(),
+              record.projectId,
+              record.projectSyncId,
+            )
+          : await linker.ensureSyncableProject(record.projectName!.trim());
       record.projectId = project.id;
       record.projectName = project.name;
       record.projectSyncId = project.syncId;

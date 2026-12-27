@@ -10,7 +10,7 @@ import 'package:life_log/core/di/service_locator.dart';
 import 'package:life_log/features/photo/application/save_photo_from_path.dart';
 import 'package:life_log/features/photo/presentation/capture_dialog.dart';
 import 'package:life_log/features/photo/presentation/gallery_import_view.dart';
-import 'package:photo_manager/photo_manager.dart';
+import 'package:life_log/common/services/auth_service.dart';
 
 final class PhotoPendingCaptureStore {
   static const _projectKey = 'photo.pendingCapture.projectName';
@@ -83,6 +83,8 @@ Future<void> capturePhotoWithSystemCamera(
     showCaptureDialog(
       context,
       initialProject: initialProject,
+      previewFilePath: image.path,
+      sourceLabel: "现场拍摄",
       initialProjectId: initialProjectId,
       initialProjectStageName: initialProjectStageName,
       onConfirm: (_, _) {},
@@ -95,7 +97,7 @@ Future<void> capturePhotoWithSystemCamera(
                 projectId: projectId,
                 projectStageName: projectStageName,
                 description: description,
-                sourceAssetId: null,
+
                 capturedAt: DateTime.now(),
                 capturedAtSource: 'cameraNow',
                 onSaved: onSaved,
@@ -117,35 +119,117 @@ Future<void> importPhotoFromGallery(
 }) async {
   final messenger = ScaffoldMessenger.maybeOf(context);
   try {
+    final session = _session;
     final result = await Navigator.of(context).push<GalleryImportResult>(
       appPageRoute<GalleryImportResult>(context, const GalleryImportView()),
     );
-    if (result == null || !context.mounted) return;
+    if (result == null || !context.mounted || session != _session) return;
 
-    final latLng = await _galleryLatLng(result.asset);
-    if (!context.mounted) return;
+    if (result.items.isEmpty) return;
     showCaptureDialog(
       context,
       initialProject: initialProject,
       initialProjectId: initialProjectId,
       initialProjectStageName: initialProjectStageName,
+      previewFilePaths: [for (final item in result.items) item.filePath],
+      photoCount: result.count,
+      sourceLabel: '相册 · 保留原图',
       onConfirm: (_, _) {},
-      onConfirmWithProject:
-          (projectName, description, projectStageName, projectId) =>
-              _savePhotoFromPath(
-                messenger: messenger,
-                tempPath: result.file.path,
+      onConfirmWithProject: (projectName, description, stage, id) async {
+        if (!context.mounted || session != _session) return;
+        final device = await _deviceName();
+        final save = serviceLocator<SavePhotoFromPath>();
+        final failed = <GalleryImportItem>[];
+        var completed = 0;
+        Future<void> importBatch(List<GalleryImportItem> items) async {
+          if (session != _session || !context.mounted) return;
+          final progress = ValueNotifier<int>(0);
+          final host = ScaffoldMessenger.maybeOf(context);
+          final bar = items.length < 2
+              ? null
+              : host?.showSnackBar(
+                  SnackBar(
+                    duration: const Duration(hours: 1),
+                    behavior: SnackBarBehavior.floating,
+                    content: ValueListenableBuilder<int>(
+                      valueListenable: progress,
+                      builder: (_, value, _) => Row(
+                        children: [
+                          SizedBox.square(
+                            dimension: 20,
+                            child: CircularProgressIndicator(
+                              value: value / items.length,
+                              strokeWidth: 2,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text('正在导入照片  $value / ${items.length}'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+          try {
+            for (final item in items) {
+              if (session != _session || !context.mounted) return;
+              final saved = await save(
+                tempPath: item.filePath,
                 projectName: projectName,
-                projectId: projectId,
-                projectStageName: projectStageName,
+                projectId: id,
+                projectStageName: stage,
                 description: description,
-                sourceAssetId: result.asset.id,
-                capturedAt: result.asset.createDateTime,
+                deviceName: device,
+                deleteSource: false,
+                capturedAt: item.capturedAt,
                 capturedAtSource: 'gallery',
-                gpsLatitude: latLng?.latitude,
-                gpsLongitude: latLng?.longitude,
-                onSaved: onSaved,
+                gpsLatitude: item.gpsLatitude,
+                gpsLongitude: item.gpsLongitude,
+              );
+              if (saved.failureOrNull != null) {
+                failed.add(item);
+              } else {
+                completed++;
+              }
+              progress.value++;
+            }
+          } finally {
+            bar?.close();
+            if (bar == null) {
+              progress.dispose();
+            } else {
+              bar.closed.whenComplete(progress.dispose);
+            }
+          }
+          if (session != _session || !context.mounted) return;
+          if (completed > 0) {
+            try {
+              await onSaved?.call();
+            } catch (error, stackTrace) {
+              _logError('刷新照片列表失败', error, stackTrace);
+            }
+          }
+          if (session != _session || !context.mounted) return;
+          final retry = failed.toList();
+          failed.clear();
+          host?.showSnackBar(
+            SnackBar(
+              content: Text(
+                '已导入 $completed 张，保留相册原图${result.skippedCount > 0 ? ' · 跳过 ${result.skippedCount} 张' : ''}${retry.isNotEmpty ? ' · 失败 ${retry.length} 张' : ''}',
               ),
+              action: retry.isEmpty
+                  ? null
+                  : SnackBarAction(
+                      label: '重试失败项',
+                      onPressed: () => importBatch(retry),
+                    ),
+            ),
+          );
+        }
+
+        await importBatch(result.items);
+      },
     );
   } catch (error, stackTrace) {
     _logError('无法导入相册照片', error, stackTrace);
@@ -171,7 +255,7 @@ Future<void> savePhotoFromCapturePath({
     projectId: projectId,
     projectStageName: projectStageName,
     description: description,
-    sourceAssetId: null,
+
     capturedAt: capturedAt,
     capturedAtSource: capturedAtSource,
     onSaved: onSaved,
@@ -185,7 +269,7 @@ Future<void> _savePhotoFromPath({
   int? projectId,
   String? projectStageName,
   required String description,
-  required String? sourceAssetId,
+
   DateTime? capturedAt,
   String? capturedAtSource,
   double? gpsLatitude,
@@ -200,7 +284,7 @@ Future<void> _savePhotoFromPath({
       projectStageName: projectStageName,
       description: description,
       deviceName: await _deviceName(),
-      deleteSource: sourceAssetId == null,
+      deleteSource: true,
       capturedAt: capturedAt,
       capturedAtSource: capturedAtSource,
       gpsLatitude: gpsLatitude,
@@ -213,36 +297,22 @@ Future<void> _savePhotoFromPath({
     }
 
     final entry = result.valueOrNull!;
-    final deleteWarning = sourceAssetId == null
-        ? null
-        : await _deleteSourceGalleryAsset(sourceAssetId);
-
     try {
       await onSaved?.call();
     } catch (error, stackTrace) {
       _logError('刷新照片列表失败', error, stackTrace);
     }
 
-    if (deleteWarning != null) {
-      _showSnack(messenger, deleteWarning);
-    } else {
-      _showSnack(messenger, '照片已保存至: ${entry.projectName}');
-    }
-    _logInfo('保存照片 ${entry.fileName} (${entry.projectName})');
+    _showSnack(messenger, '照片已保存至: ${entry.projectName}');
   } catch (error, stackTrace) {
     _logError('保存照片失败', error, stackTrace);
     _showSnack(messenger, '保存照片失败: $error');
   }
 }
 
-Future<LatLng?> _galleryLatLng(AssetEntity asset) async {
-  try {
-    return asset.latLng ?? await asset.latlngAsync();
-  } catch (error, stackTrace) {
-    _logError('读取相册 GPS 元数据失败', error, stackTrace);
-    return asset.latLng;
-  }
-}
+int? get _session => serviceLocator.isRegistered<AuthService>()
+    ? serviceLocator<AuthService>().sessionEpoch
+    : null;
 
 Future<String> _deviceName() async {
   try {
@@ -261,29 +331,10 @@ Future<String> _deviceName() async {
   return 'UnknownDevice';
 }
 
-Future<String?> _deleteSourceGalleryAsset(String sourceAssetId) async {
-  try {
-    final deletedIds = await PhotoManager.editor.deleteWithIds([sourceAssetId]);
-    if (deletedIds.isEmpty) {
-      return '照片已归档，但系统相册原图仍保留';
-    }
-    return null;
-  } catch (error, stackTrace) {
-    _logError('删除系统相册原图失败', error, stackTrace);
-    return '照片已归档，但删除系统相册原图失败: $error';
-  }
-}
-
 void _showSnack(ScaffoldMessengerState? messenger, String message) {
   messenger
     ?..hideCurrentSnackBar()
     ..showSnackBar(SnackBar(content: Text(message)));
-}
-
-void _logInfo(String message) {
-  if (serviceLocator.isRegistered<LogService>()) {
-    serviceLocator<LogService>().info('Photo', message);
-  }
 }
 
 void _logError(String message, Object error, StackTrace stackTrace) {

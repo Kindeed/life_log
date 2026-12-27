@@ -47,13 +47,45 @@ class ProjectRepository {
     return _localDataSource.ensureProject(name, syncable: syncable);
   }
 
+  Future<Project> resolveLedgerProject(
+    String name,
+    int? id,
+    String? syncId,
+  ) async {
+    final all = await getAllProjects();
+    final token = syncId?.trim() ?? '';
+    final byName = all
+        .where((p) => p.name.trim().toLowerCase() == name.trim().toLowerCase())
+        .toList();
+    if (id == null && token.isEmpty) {
+      if (byName.length > 1) throw StateError('存在同名项目，请从对应项目中添加记录');
+      return ensureSyncableProject(name);
+    }
+    final matches = all
+        .where(
+          (p) =>
+              (id == null || p.id == id) &&
+              (token.isEmpty || p.syncId == token),
+        )
+        .toList();
+    if (matches.length != 1 ||
+        matches.single.name.trim() != name.trim() ||
+        matches.single.isLocalArchive) {
+      throw StateError('项目身份已变化，请重新选择项目');
+    }
+    final project = matches.single;
+    if (project.syncId?.isNotEmpty == true) return project;
+    if (byName.length != 1) throw StateError('同名项目缺少稳定关联编号，请先核对项目资料');
+    return ensureSyncableProject(name);
+  }
+
   Future<Project> ensureSyncableProject(String name) async {
     final project = await ensureProject(name, syncable: true);
     unawaited(_pushIfNeeded(project));
     return project;
   }
 
-  Future<Project> saveProject(Project project) async {
+  Future<Project> saveProject(Project project, {String? renameFrom}) async {
     final now = DateTime.now();
     project.name = project.name.trim();
     if (project.name.isEmpty) {
@@ -67,7 +99,12 @@ class ProjectRepository {
     project.syncId = ensureSyncId(project.syncId);
     project.stageNames = _normalizeStageNames(project.stageNames);
     project.isDirty = true;
-    await _localDataSource.addProject(project);
+    final source = _localDataSource;
+    if (renameFrom != null && source is DbProjectLocalDataSource) {
+      await source.rename(project, renameFrom);
+    } else {
+      await source.addProject(project);
+    }
     unawaited(_pushIfNeeded(project));
     return project;
   }

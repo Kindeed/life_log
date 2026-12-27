@@ -1,3 +1,4 @@
+import 'package:life_log/features/photo/presentation/project_directory.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -299,7 +300,8 @@ void main() {
       expect(find.text('单张封面'), findsOneWidget);
       expect(find.text('Default'), findsNothing);
       final images = tester.widgetList<Image>(find.byType(Image)).toList();
-      expect(images.length, greaterThanOrEqualTo(5));
+      // The directory has one bounded cover per project, not a four-image grid.
+      expect(images, hasLength(2));
       for (final image in images) {
         expect(image.image, isA<ResizeImage>());
         final decodedWidth = (image.image as ResizeImage).width!;
@@ -534,7 +536,15 @@ void main() {
       await tester.pumpAndSettle();
       await tester.enterText(find.widgetWithText(TextFormField, '搜索项目'), '北辰');
       await tester.pumpAndSettle();
-      await tester.tap(find.text('名称').hitTestable());
+      await tester.tap(find.byTooltip('排序依据'));
+      await tester.pumpAndSettle();
+      final nameOption = find.widgetWithText(
+        CheckedPopupMenuItem<DirectoryOrder>,
+        '名称',
+      );
+      await tester.ensureVisible(nameOption);
+      await tester.pumpAndSettle();
+      await tester.tap(nameOption);
       await tester.pumpAndSettle();
       final scroll = find.byType(CustomScrollView).hitTestable().last;
       await tester.drag(scroll, const Offset(0, -260));
@@ -585,13 +595,18 @@ void main() {
       final project = _register(delayedCreate: true);
       final tabs = serviceLocator<TabsController>();
       tabs.goToProject();
-      await tester.pumpWidget(_harness());
+      final shot = GlobalKey();
+      await tester.pumpWidget(_harness(dark: true, boundary: shot));
       await tester.pumpAndSettle();
       await tester.tap(find.text('创建项目'));
       await tester.pumpAndSettle();
       await tester.enterText(find.widgetWithText(TextFormField, '项目名称'), '新项目');
       await tester.testTextInput.receiveAction(TextInputAction.done);
       await tester.pumpAndSettle();
+      await tester.tap(find.text('创建后添加记录'));
+      await tester.pumpAndSettle();
+      expect(find.text('下一步 · 选择记录类型'), findsOneWidget);
+      if (_reviewDirectory.isNotEmpty) await _capture(tester, shot, 'create');
       final sheetContext = tester.element(
         find.widgetWithText(TextFormField, '项目名称'),
       );

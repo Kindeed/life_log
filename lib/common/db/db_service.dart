@@ -30,6 +30,7 @@ import 'package:life_log/features/expense/data/expense_record_dao.dart';
 import 'package:life_log/features/expense/data/expense_record_model.dart';
 import 'package:life_log/features/project/data/project_model.dart';
 import 'package:life_log/features/project/data/project_note_model.dart';
+import 'package:life_log/features/project/data/project_plan_row.dart';
 import '../utils/date_utils.dart';
 import '../services/auth_service.dart';
 import '../utils/sync_id_policy.dart';
@@ -49,6 +50,7 @@ class DbService {
     ExpenseRecordSchema,
     ProjectSchema,
     ProjectNoteSchema,
+    ProjectPlanRowSchema,
     LocalDataMigrationBatchSchema,
     EvidenceAttachmentSchema,
     SyncConflictRecordSchema,
@@ -726,6 +728,10 @@ class DbService {
       projects: projects,
       photos: photos,
       projectNotes: projectNotes,
+      projectPlans: await isar.projectPlanRows
+          .filter()
+          .ownerUserIdIsNull()
+          .count(),
     );
   }
 
@@ -775,6 +781,7 @@ class DbService {
           .ownerUserIdIsNull()
           .findAll();
       await isar.projectNotes.deleteAll(notes.map((item) => item.id).toList());
+      await isar.projectPlanRows.filter().ownerUserIdIsNull().deleteAll();
 
       final projects = await _removableUnownedProjects();
       await isar.projects.deleteAll(projects.map((item) => item.id).toList());
@@ -793,6 +800,10 @@ class DbService {
         .map((note) => note.projectId)
         .whereType<int>()
         .toSet();
+    protectedIds.addAll(
+      (await isar.projectPlanRows.filter().ownerUserIdIsNotNull().findAll())
+          .map((r) => r.projectId),
+    );
     final projects = await isar.projects.filter().ownerUserIdIsNull().findAll();
     return projects
         .where((project) => !protectedIds.contains(project.id))
@@ -804,9 +815,14 @@ class DbService {
         .filter()
         .projectIdEqualTo(projectId)
         .findAll();
-    return notes.any(
-      (note) => note.ownerUserId != null && note.ownerUserId != owner,
-    );
+    final plans = await isar.projectPlanRows
+        .filter()
+        .projectIdEqualTo(projectId)
+        .findAll();
+    return plans.any((r) => r.ownerUserId != null && r.ownerUserId != owner) ||
+        notes.any(
+          (note) => note.ownerUserId != null && note.ownerUserId != owner,
+        );
   }
 
   Future<int> startLocalDataMigrationBatch({
@@ -939,6 +955,12 @@ class DbService {
           .filter()
           .ownerUserIdIsNull()
           .findAll();
+      final plans = await isar.projectPlanRows.where().findAll();
+      final localPlans = plans.where((r) => r.ownerUserId == null).toList();
+      for (final r in localPlans) {
+        r.ownerUserId = ownerUserId;
+      }
+      if (localPlans.isNotEmpty) await isar.projectPlanRows.putAll(localPlans);
       final ownedNotes = await isar.projectNotes
           .filter()
           .ownerUserIdIsNotNull()
@@ -948,6 +970,11 @@ class DbService {
           .map((note) => note.projectId)
           .whereType<int>()
           .toSet();
+      foreignNoteProjectIds.addAll(
+        plans
+            .where((r) => r.ownerUserId != ownerUserId)
+            .map((r) => r.projectId),
+      );
       for (final project in projects) {
         // A shared local parent remains visible to both local accounts. Claim
         // only the caller's unowned notes; never hide another account's notes
@@ -2308,7 +2335,7 @@ class DbService {
 
   Stream<void> watchProjects() => _projectDao.watch();
 
-  Future<int> addProject(Project project) async {
+  Future<int> addProject(Project project, {String? renameFrom}) async {
     final id = await _writeTxn(() async {
       project.stageNames = _normalizeStringList(project.stageNames);
       project.id = _normalizeNewRecordId(project.id);
@@ -2318,6 +2345,49 @@ class DbService {
       final owner = currentOwnerUserId;
       if (existing != null && !_isVisibleToCurrentUser(existing.ownerUserId)) {
         throw StateError('项目不属于当前账号');
+      }
+      // The project editor never rewrites legacy name links or photo metadata.
+      if (renameFrom != null &&
+          (existing == null || existing.name != renameFrom)) {
+        throw StateError('项目资料已变化，请重新打开');
+      }
+      if (renameFrom != null &&
+          existing != null &&
+          existing.name != project.name) {
+        final oldName = existing.name.trim().toLowerCase();
+        final nextName = project.name.trim().toLowerCase();
+        bool related(int? id, String? name) =>
+            id == existing.id ||
+            name?.trim().toLowerCase() == oldName ||
+            name?.trim().toLowerCase() == nextName;
+        if (existing.isLocalArchive ||
+            existing.deletedAt != null ||
+            project.syncId != existing.syncId && existing.syncId != null) {
+          throw StateError('项目身份已变化，请重新打开');
+        }
+        if ((await isar.projects.where().findAll()).any(
+          (p) =>
+              p.id != existing.id &&
+              p.deletedAt == null &&
+              _isVisibleToCurrentUser(p.ownerUserId) &&
+              p.name.trim().toLowerCase() == nextName,
+        )) {
+          throw StateError('已有同名项目，请换个名称');
+        }
+        if ((await isar.photoItems.where().findAll()).any(
+              (p) => related(p.projectId, p.projectName),
+            ) ||
+            (await isar.expenseRecords.where().findAll()).any(
+              (p) => related(p.projectId, p.projectName),
+            ) ||
+            (await isar.expenseEvidences.where().findAll()).any(
+              (p) => related(p.projectId, p.projectName),
+            ) ||
+            (await isar.workLogs.where().findAll()).any(
+              (p) => related(p.projectId, p.projectName),
+            )) {
+          throw StateError('新旧名称下存在关联资料，不能安全修改项目名。仍可修改归档状态。');
+        }
       }
       final nextOwner = project.ownerUserId ?? existing?.ownerUserId ?? owner;
       if (nextOwner != null && nextOwner != owner) {
@@ -2536,7 +2606,9 @@ class DbService {
       final logs = await isar.workLogs.where().findAll();
       for (final log in logs) {
         if (log.deletedAt != null ||
-            log.type != LogType.businessTrip ||
+            (log.type != LogType.businessTrip && log.type != LogType.work) ||
+            (log.projectSyncId?.isNotEmpty == true &&
+                log.projectSyncId != project.syncId) ||
             !_isVisibleToCurrentUser(log.ownerUserId) ||
             !matchesProject(log.projectId, log.projectName)) {
           continue;
@@ -2579,6 +2651,10 @@ class DbService {
           .map((note) => note.id)
           .toList();
       await isar.projectNotes.deleteAll(noteIds);
+      await isar.projectPlanRows
+          .filter()
+          .projectIdEqualTo(project.id)
+          .deleteAll();
 
       if (project.isLocalArchive ||
           (project.remoteId == null && project.syncId == null)) {
@@ -3464,7 +3540,13 @@ class DbService {
         .filter()
         .projectIdEqualTo(project.id)
         .isNotEmpty();
-    if (!hasNotes) return false;
+    if (!hasNotes &&
+        !await isar.projectPlanRows
+            .filter()
+            .projectIdEqualTo(project.id)
+            .isNotEmpty()) {
+      return false;
+    }
     project
       ..status = ProjectStatus.archived
       ..isLocalArchive = true

@@ -1,4 +1,9 @@
+import 'package:life_log/features/project/application/read_project_activity.dart';
+import 'package:life_log/features/work_log/domain/repositories/work_log_repository_port.dart';
 import 'package:get_it/get_it.dart';
+import 'data/project_plan_repository.dart';
+import 'domain/repositories/project_plan_port.dart';
+import 'presentation/project_plan_controller.dart';
 import 'package:life_log/common/db/db_service.dart';
 import 'package:life_log/common/services/auth_service.dart';
 import 'package:life_log/core/di/service_locator.dart';
@@ -27,6 +32,30 @@ GetIt configureProjectFeatureDependencies({
 }) {
   final activeLocator = locator ?? serviceLocator;
 
+  if (!activeLocator.isRegistered<ProjectPlanPort>()) {
+    activeLocator.registerLazySingleton<ProjectPlanPort>(() {
+      final db = activeLocator<DbService>();
+      return ProjectPlanRepository(
+        db.database,
+        () => db.currentOwnerUserId,
+        () => (
+          db.databaseGeneration,
+          activeLocator.isRegistered<AuthService>()
+              ? activeLocator<AuthService>().sessionEpoch
+              : 0,
+        ),
+      );
+    });
+  }
+  if (!activeLocator.isRegistered<ProjectPlanController>()) {
+    activeLocator.registerFactory<ProjectPlanController>(
+      () => ProjectPlanController(
+        activeLocator<ProjectPlanPort>(),
+        work: activeLocator<WorkLogRepositoryPort>(),
+        account: _watchNoteOwnerScope(activeLocator),
+      ),
+    );
+  }
   if (!activeLocator.isRegistered<ProjectNoteRepositoryPort>()) {
     activeLocator.registerLazySingleton<ProjectNoteRepositoryPort>(() {
       if (noteRepository != null) return noteRepository;
@@ -44,6 +73,14 @@ GetIt configureProjectFeatureDependencies({
         ),
       );
     });
+  }
+  if (!activeLocator.isRegistered<ReadProjectActivity>()) {
+    activeLocator.registerLazySingleton<ReadProjectActivity>(
+      () => ReadProjectActivity(
+        activeLocator<ProjectNoteRepositoryPort>(),
+        activeLocator<WorkLogRepositoryPort>(),
+      ),
+    );
   }
   if (!activeLocator.isRegistered<LoadProjectNoteEntries>()) {
     activeLocator.registerLazySingleton<LoadProjectNoteEntries>(

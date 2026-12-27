@@ -1060,7 +1060,7 @@ class _ProjectGalleryViewState extends State<ProjectGalleryView>
         PhotoActionSheetItem(
           icon: Icons.photo_library_rounded,
           title: "从相册导入",
-          subtitle: "导入后请求删除系统相册原图",
+          subtitle: "复制到项目，保留相册原图",
           onTap: () {
             unawaited(
               importPhotoFromGallery(

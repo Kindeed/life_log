@@ -6,6 +6,10 @@ ExpenseEvidence legacyEvidenceFromEntry(EvidenceEntry entry) {
     ..id = entry.id
     ..projectName = entry.projectName
     ..projectId = entry.projectId
+    ..projectSyncId = entry.projectSyncId
+    ..projectStageName = entry.projectStageName
+    ..createdAt = entry.createdAt
+    ..updatedAt = entry.updatedAt
     ..evidenceDate = entry.evidenceDate
     ..amount = entry.amount
     ..currency = entry.currency

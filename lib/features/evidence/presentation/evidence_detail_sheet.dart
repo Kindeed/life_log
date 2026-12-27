@@ -1,3 +1,4 @@
+import 'package:life_log/features/project/presentation/project_entry_panel.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -111,8 +112,21 @@ class _EvidenceDetailSheetState extends State<EvidenceDetailSheet> {
                 ],
               ),
               SizedBox(height: 12.h),
-              EvidenceAttachmentPreview(item: _item, height: 260.h),
-              if (!hasLocalFile) ...[
+              ProjectContextBar(
+                label: _item.amount == null
+                    ? '未填金额'
+                    : formatMoney(_item.amount!, currency: _item.currency),
+                detail:
+                    '${_item.status.label} · ${_item.projectName}${_item.projectStageName?.isNotEmpty == true ? ' / ${_item.projectStageName}' : ''}',
+                icon: Icons.receipt_long_rounded,
+              ),
+              const SizedBox(height: 12),
+              if (hasLocalFile)
+                EvidenceAttachmentPreview(item: _item, height: 220.h),
+              if (!hasLocalFile &&
+                  (canTryRestore ||
+                      path?.isNotEmpty == true ||
+                      _item.fileName?.isNotEmpty == true)) ...[
                 SizedBox(height: 10.h),
                 _MissingFileNotice(
                   canTryRestore: canTryRestore,
@@ -131,12 +145,8 @@ class _EvidenceDetailSheetState extends State<EvidenceDetailSheet> {
               SizedBox(height: 16.h),
               _InfoRow(label: '项目', value: _item.projectName),
               _InfoRow(label: '日期', value: formatDateYmd(_item.evidenceDate)),
-              _InfoRow(
-                label: '金额',
-                value: _item.amount == null
-                    ? '未填金额'
-                    : formatMoney(_item.amount!, currency: _item.currency),
-              ),
+              if (_item.projectStageName?.isNotEmpty == true)
+                _InfoRow(label: '阶段', value: _item.projectStageName!),
               _InfoRow(label: '类型', value: _item.category.label),
               _InfoRow(label: '状态', value: _item.status.label),
               if (evidenceContentSummary(_item) case final summary?)
@@ -150,34 +160,36 @@ class _EvidenceDetailSheetState extends State<EvidenceDetailSheet> {
               SizedBox(height: 18.h),
               Column(
                 children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _ActionButton(
-                          icon: Icons.open_in_new_rounded,
-                          label: '打开',
-                          onPressed: () => EvidenceDetailFileActions.open(
-                            context,
-                            _item,
-                            feedback: _showFileFeedback,
+                  if (hasLocalFile) ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _ActionButton(
+                            icon: Icons.open_in_new_rounded,
+                            label: '打开',
+                            onPressed: () => EvidenceDetailFileActions.open(
+                              context,
+                              _item,
+                              feedback: _showFileFeedback,
+                            ),
                           ),
                         ),
-                      ),
-                      SizedBox(width: 10.w),
-                      Expanded(
-                        child: _ActionButton(
-                          icon: Icons.ios_share_rounded,
-                          label: '导出',
-                          onPressed: () => EvidenceDetailFileActions.export(
-                            context,
-                            _item,
-                            feedback: _showFileFeedback,
+                        SizedBox(width: 10.w),
+                        Expanded(
+                          child: _ActionButton(
+                            icon: Icons.ios_share_rounded,
+                            label: '导出',
+                            onPressed: () => EvidenceDetailFileActions.export(
+                              context,
+                              _item,
+                              feedback: _showFileFeedback,
+                            ),
                           ),
                         ),
-                      ),
-                    ],
-                  ),
-                  SizedBox(height: 10.h),
+                      ],
+                    ),
+                    SizedBox(height: 10.h),
+                  ],
                   Row(
                     children: [
                       Expanded(
@@ -195,8 +207,12 @@ class _EvidenceDetailSheetState extends State<EvidenceDetailSheet> {
                           icon: Icons.edit_rounded,
                           label: '编辑',
                           filled: true,
-                          onPressed: () =>
-                              showEvidenceEditorSheet(context, existing: _item),
+                          onPressed: () {
+                            final navigator = Navigator.of(context);
+                            final host = navigator.overlay!.context;
+                            navigator.pop();
+                            showEvidenceEditorSheet(host, existing: _item);
+                          },
                         ),
                       ),
                     ],
@@ -405,6 +421,10 @@ EvidenceEntry _evidenceEntryFromItem(
     id: item.id,
     projectName: item.projectName,
     projectId: item.projectId,
+    projectSyncId: item.projectSyncId,
+    projectStageName: item.projectStageName,
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
     evidenceDate: evidenceDate ?? item.evidenceDate,
     amount: amount ?? item.amount,
     currency: currency ?? item.currency,

@@ -6,32 +6,92 @@ import 'package:life_log/features/work_log/data/work_log_sync_gateway.dart';
 
 void main() {
   group('WorkLogRepository multi-entry day policy', () {
-    test('saveLog preserves different same-day entry types', () async {
-      final local = _FakeWorkLogLocalDataSource([
-        _log(
-          id: 1,
-          date: DateTime(2026, 5, 9),
-          type: LogType.leave,
-          note: 'leave',
-        ),
-      ]);
-      final repository = WorkLogRepository(
-        localDataSource: local,
-        syncGateway: const _FakeWorkLogSyncGateway(),
-      );
-
-      await repository.saveLog(
-        _log(id: 0, date: DateTime(2026, 5, 9, 18), note: 'work'),
-      );
-
-      final logs = await repository.getLogsByMonth(DateTime(2026, 5));
-
-      expect(logs.map((log) => log.note), ['leave', 'work']);
-      expect(local.addedLogs.map((log) => log.id), [2]);
-      expect(local.markedDeletedIds, isEmpty);
-      expect(local.purgedIds, isEmpty);
-    });
-
+    test(
+      'P0 rejects new and moved conflicts while preserving existing same-day history',
+      () async {
+        final day = DateTime(2026, 5, 9);
+        final local = _FakeWorkLogLocalDataSource([
+          _log(id: 1, date: day, type: LogType.leave, note: 'leave'),
+          _log(id: 2, date: DateTime(2026, 5, 10), note: 'work')
+            ..projectId = 18,
+          _log(id: 3, date: day, type: LogType.businessTrip, note: 'trip'),
+        ]);
+        final repository = WorkLogRepository(
+          localDataSource: local,
+          syncGateway: const _FakeWorkLogSyncGateway(),
+        );
+        for (final id in [0, 2]) {
+          await expectLater(
+            repository.saveLog(
+              _log(id: id, date: day, note: '冲突')..projectId = 18,
+            ),
+            throwsStateError,
+          );
+        }
+        expect(local.addedLogs, isEmpty);
+        await repository.saveLog(
+          _log(id: 3, date: day, type: LogType.businessTrip, note: '出差补充'),
+        );
+        expect(
+          (await repository.getLogsByMonth(day)).map((e) => e.note),
+          unorderedEquals(['leave', '出差补充', 'work']),
+        );
+        expect(local.addedLogs.map((e) => e.id), [3]);
+        expect(local.markedDeletedIds, isEmpty);
+        expect(local.purgedIds, isEmpty);
+      },
+    );
+    test(
+      'P0 a single linked work entry cannot be overwritten by an unrelated project',
+      () async {
+        final day = DateTime(2026, 5, 9);
+        final local = _FakeWorkLogLocalDataSource([
+          _log(id: 1, date: day, note: '原始工作')..projectId = 18,
+        ]);
+        final repository = WorkLogRepository(
+          localDataSource: local,
+          syncGateway: const _FakeWorkLogSyncGateway(),
+        );
+        await expectLater(
+          repository.saveLog(
+            _log(id: 0, date: day, note: '新建')..projectId = 19,
+          ),
+          throwsStateError,
+        );
+        expect(local.addedLogs, isEmpty);
+        expect((await repository.getLogsByMonth(day)).single.projectId, 18);
+      },
+    );
+    test(
+      'P0 project-linked same-day work never replaces historical entries',
+      () async {
+        final day = DateTime(2026, 7, 7);
+        final local = _FakeWorkLogLocalDataSource([
+          _log(id: 2, date: day, note: '原始项目')
+            ..projectId = 12
+            ..projectName = '北辰园区',
+          _log(id: 3, date: day, note: '旧记录'),
+        ]);
+        final repository = WorkLogRepository(
+          localDataSource: local,
+          syncGateway: const _FakeWorkLogSyncGateway(),
+        );
+        await expectLater(
+          repository.saveLog(
+            _log(id: 0, date: day, note: '改写')..projectId = 32,
+          ),
+          throwsStateError,
+        );
+        await expectLater(
+          repository.saveLog(_log(id: 0, date: day, note: '无项目')),
+          throwsStateError,
+        );
+        expect(local.addedLogs, isEmpty);
+        final logs = await repository.getLogsByMonth(day);
+        expect(logs.map((e) => e.note), unorderedEquals(['原始项目', '旧记录']));
+        expect(logs.firstWhere((e) => e.id == 2).projectId, 12);
+      },
+    );
     test('new same-day work entry updates the existing work record', () async {
       final local = _FakeWorkLogLocalDataSource([
         _log(id: 4, date: DateTime(2026, 7, 7), note: 'first')

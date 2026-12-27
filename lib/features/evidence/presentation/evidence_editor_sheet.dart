@@ -1,3 +1,5 @@
+import 'package:life_log/common/widgets/app_unsaved_changes_guard.dart';
+import 'package:life_log/features/project/presentation/project_entry_panel.dart';
 import 'package:life_log/common/widgets/app_amount_field.dart';
 import 'package:life_log/common/widgets/app_text_field.dart';
 import 'package:life_log/features/project/application/load_project_entries.dart';
@@ -30,6 +32,8 @@ import 'package:life_log/features/evidence/presentation/evidence_lost_data_recov
 class EvidenceEditorSheet extends StatefulWidget {
   final ExpenseEvidence? existing;
   final String? initialProject;
+  final int? initialProjectId;
+  final String? initialProjectSyncId;
   final String? initialProjectStageName;
   final String? sourcePath;
   final String? sourceExtension;
@@ -39,6 +43,8 @@ class EvidenceEditorSheet extends StatefulWidget {
     super.key,
     this.existing,
     this.initialProject,
+    this.initialProjectId,
+    this.initialProjectSyncId,
     this.initialProjectStageName,
     this.sourcePath,
     this.sourceExtension,
@@ -50,6 +56,7 @@ class EvidenceEditorSheet extends StatefulWidget {
 }
 
 class _EvidenceEditorSheetState extends State<EvidenceEditorSheet> {
+  late final EvidenceEditorState _initialDraft;
   late final EvidenceEditorCubit _editorCubit;
   late final TextEditingController _projectController;
   late final TextEditingController _amountController;
@@ -82,7 +89,12 @@ class _EvidenceEditorSheetState extends State<EvidenceEditorSheet> {
       sourceExtension: widget.sourceExtension,
     );
 
-    final editorState = _editorCubit.state;
+    _editorCubit.bindProject(
+      _editorCubit.state.projectName,
+      widget.initialProjectId,
+      widget.initialProjectSyncId,
+    );
+    final editorState = _initialDraft = _editorCubit.state;
     _projectController = TextEditingController(text: editorState.projectName);
     _amountController = TextEditingController(text: editorState.amountText);
     _merchantController = TextEditingController(text: editorState.merchant);
@@ -115,8 +127,24 @@ class _EvidenceEditorSheetState extends State<EvidenceEditorSheet> {
             final busy =
                 editorState.status == EvidenceEditorStatus.submitting ||
                 editorState.status == EvidenceEditorStatus.deleting;
-            return PopScope(
-              canPop: !busy,
+            return AppUnsavedChangesGuard(
+              hasChanges:
+                  editorState.evidenceDate != _initialDraft.evidenceDate ||
+                  editorState.tripDate != _initialDraft.tripDate ||
+                  editorState.amountText != _initialDraft.amountText ||
+                  editorState.currency != _initialDraft.currency ||
+                  editorState.category != _initialDraft.category ||
+                  editorState.evidenceStatus != _initialDraft.evidenceStatus ||
+                  editorState.merchant != _initialDraft.merchant ||
+                  editorState.projectName != _initialDraft.projectName ||
+                  editorState.projectStageName !=
+                      _initialDraft.projectStageName ||
+                  editorState.note != _initialDraft.note ||
+                  editorState.pendingSourcePath !=
+                      _initialDraft.pendingSourcePath ||
+                  editorState.pendingSourceExtension !=
+                      _initialDraft.pendingSourceExtension,
+              busy: busy,
               child: AbsorbPointer(
                 absorbing: busy,
                 child: _buildEditor(context, editorState),
@@ -161,10 +189,144 @@ class _EvidenceEditorSheetState extends State<EvidenceEditorSheet> {
       ),
     );
 
+    final linkedId =
+        editorState.projectName.trim() ==
+            (widget.existing?.projectName ?? widget.initialProject)?.trim()
+        ? widget.existing?.projectId ?? widget.initialProjectId
+        : null;
     final formContent = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
+        ProjectModeTransition(
+          child: ProjectContextBar(
+            key: ValueKey(editorState.evidenceStatus),
+            label: editorState.projectName.trim().isEmpty
+                ? '选择所属项目'
+                : '${editorState.projectName}${linkedId == null ? '' : ' · #$linkedId'}',
+            detail: '${editorState.evidenceStatus.label} · 凭证金额不计入实际支出',
+            icon: editorState.evidenceStatus == EvidenceEntryStatus.reimbursed
+                ? Icons.check_circle_outline
+                : Icons.receipt_long_outlined,
+          ),
+        ),
+        const SizedBox(height: 16),
+        LayoutBuilder(
+          builder: (context, box) {
+            final fieldWidth =
+                box.maxWidth < 300 ||
+                    MediaQuery.textScalerOf(context).scale(14) > 18
+                ? box.maxWidth
+                : (box.maxWidth - 8) / 2;
+            return Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                SizedBox(
+                  width: fieldWidth,
+                  child: _buildDropdown<EvidenceEntryCategory>(
+                    value: editorState.category,
+                    values: EvidenceEntryCategory.values,
+                    labelBuilder: (value) => value.label,
+                    icon: Icons.category_rounded,
+                    fillColor: fillColor,
+                    onChanged: _editorCubit.changeCategory,
+                  ),
+                ),
+
+                SizedBox(
+                  width: fieldWidth,
+                  child: _buildDropdown<EvidenceEntryStatus>(
+                    value: editorState.evidenceStatus,
+                    values: EvidenceEntryStatus.values,
+                    labelBuilder: (value) => value.label,
+                    icon: Icons.verified_rounded,
+                    fillColor: fillColor,
+                    onChanged: _editorCubit.changeEvidenceStatus,
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: 12),
+        AppAmountField(
+          controller: _amountController,
+          currency: editorState.currency,
+          optional: true,
+          enabled: !isBusy,
+          errorText:
+              editorState.failure?.code == 'evidence/editor/invalid-amount'
+              ? editorState.failure?.message
+              : null,
+          onChanged: _editorCubit.changeAmountText,
+          onCurrencyChanged: _editorCubit.changeCurrency,
+        ),
+        const SizedBox(height: 12),
+        _buildPickerTile(
+          label: _formatDate(editorState.evidenceDate),
+          icon: Icons.event_rounded,
+          fillColor: fillColor,
+          onTap: () => _pickDate(
+            initial: editorState.evidenceDate,
+            onPicked: _editorCubit.changeEvidenceDate,
+          ),
+        ),
+        const SizedBox(height: 12),
+        _buildTextField(
+          controller: _merchantController,
+          label: '商家/用途',
+          icon: Icons.storefront_rounded,
+          fillColor: fillColor,
+        ),
+        SizedBox(height: 12.h),
+        Text('项目与阶段', style: theme.textTheme.titleSmall),
+        const SizedBox(height: 12),
+        AppTextField(
+          controller: _projectController,
+          labelText: '所属项目',
+          enabled: !isBusy,
+          onChanged: _editorCubit.changeProjectName,
+          prefixIcon: const Icon(Icons.folder_special_rounded),
+        ),
+        const SizedBox(height: 12),
+        ProjectStageField(
+          projectName: editorState.projectName,
+          projectId: linkedId,
+          selected: editorState.projectStageName,
+          projects: _projects,
+          enabled: !isBusy,
+          onChanged: _editorCubit.changeProjectStageName,
+        ),
+        const SizedBox(height: 16),
+        _buildPickerTile(
+          label: editorState.tripDate == null
+              ? '关联出差日期（可选）'
+              : _formatDate(editorState.tripDate!),
+          icon: Icons.luggage_rounded,
+          fillColor: fillColor,
+          trailing: editorState.tripDate == null
+              ? null
+              : IconButton(
+                  icon: const Icon(Icons.clear_rounded),
+                  onPressed: () => _editorCubit.changeTripDate(null),
+                ),
+          onTap: () => _pickDate(
+            initial: editorState.tripDate ?? editorState.evidenceDate,
+            onPicked: _editorCubit.changeTripDate,
+          ),
+        ),
+        SizedBox(height: 12.h),
+        _buildTextField(
+          controller: _noteController,
+          label: '备注',
+          icon: Icons.edit_note_rounded,
+          fillColor: fillColor,
+          maxLines: 3,
+        ),
+        SizedBox(height: 20.h),
+        const SizedBox(height: 12),
+        Text('凭证附件', style: theme.textTheme.titleSmall),
         if (previewPath != null) ...[
           SizedBox(height: 12.h),
           _buildAttachmentPreview(
@@ -254,104 +416,6 @@ class _EvidenceEditorSheetState extends State<EvidenceEditorSheet> {
           ),
         ],
         SizedBox(height: 16.h),
-        AppTextField(
-          controller: _projectController,
-          labelText: '所属项目',
-          enabled: !isBusy,
-          onChanged: _editorCubit.changeProjectName,
-          prefixIcon: const Icon(Icons.folder_special_rounded),
-        ),
-        const SizedBox(height: 12),
-        ProjectStageField(
-          projectName: editorState.projectName,
-          selected: editorState.projectStageName,
-          projects: _projects,
-          enabled: !isBusy,
-          onChanged: _editorCubit.changeProjectStageName,
-        ),
-        const SizedBox(height: 16),
-        AppAmountField(
-          controller: _amountController,
-          currency: editorState.currency,
-          optional: true,
-          enabled: !isBusy,
-          errorText:
-              editorState.failure?.code == 'evidence/editor/invalid-amount'
-              ? editorState.failure?.message
-              : null,
-          onChanged: _editorCubit.changeAmountText,
-          onCurrencyChanged: _editorCubit.changeCurrency,
-        ),
-        const SizedBox(height: 12),
-        _buildPickerTile(
-          label: _formatDate(editorState.evidenceDate),
-          icon: Icons.event_rounded,
-          fillColor: fillColor,
-          onTap: () => _pickDate(
-            initial: editorState.evidenceDate,
-            onPicked: _editorCubit.changeEvidenceDate,
-          ),
-        ),
-        const SizedBox(height: 12),
-        _buildTextField(
-          controller: _merchantController,
-          label: '商家/用途',
-          icon: Icons.storefront_rounded,
-          fillColor: fillColor,
-        ),
-        SizedBox(height: 12.h),
-        Row(
-          children: [
-            Expanded(
-              child: _buildDropdown<EvidenceEntryCategory>(
-                value: editorState.category,
-                values: EvidenceEntryCategory.values,
-                labelBuilder: (value) => value.label,
-                icon: Icons.category_rounded,
-                fillColor: fillColor,
-                onChanged: _editorCubit.changeCategory,
-              ),
-            ),
-            SizedBox(width: 12.w),
-            Expanded(
-              child: _buildDropdown<EvidenceEntryStatus>(
-                value: editorState.evidenceStatus,
-                values: EvidenceEntryStatus.values,
-                labelBuilder: (value) => value.label,
-                icon: Icons.verified_rounded,
-                fillColor: fillColor,
-                onChanged: _editorCubit.changeEvidenceStatus,
-              ),
-            ),
-          ],
-        ),
-        SizedBox(height: 12.h),
-        _buildPickerTile(
-          label: editorState.tripDate == null
-              ? '关联出差日期（可选）'
-              : _formatDate(editorState.tripDate!),
-          icon: Icons.luggage_rounded,
-          fillColor: fillColor,
-          trailing: editorState.tripDate == null
-              ? null
-              : IconButton(
-                  icon: const Icon(Icons.clear_rounded),
-                  onPressed: () => _editorCubit.changeTripDate(null),
-                ),
-          onTap: () => _pickDate(
-            initial: editorState.tripDate ?? editorState.evidenceDate,
-            onPicked: _editorCubit.changeTripDate,
-          ),
-        ),
-        SizedBox(height: 12.h),
-        _buildTextField(
-          controller: _noteController,
-          label: '备注',
-          icon: Icons.edit_note_rounded,
-          fillColor: fillColor,
-          maxLines: 3,
-        ),
-        SizedBox(height: 20.h),
         if (editorState.failure != null)
           AppFormFeedback(message: editorState.failure!.message),
         if (editorState.existingEntry == null)
@@ -877,7 +941,7 @@ class _EvidenceEditorSheetState extends State<EvidenceEditorSheet> {
   }
 
   bool _shouldApplyParsedDate() {
-    final editorState = _editorCubit.state;
+    final editorState = _initialDraft = _editorCubit.state;
     return editorState.existingEntry == null;
   }
 
@@ -910,6 +974,10 @@ EvidenceEntry? _evidenceEntryFromLegacy(ExpenseEvidence? evidence) {
     id: evidence.id,
     projectName: evidence.projectName,
     projectId: evidence.projectId,
+    projectSyncId: evidence.projectSyncId,
+    projectStageName: evidence.projectStageName,
+    createdAt: evidence.createdAt,
+    updatedAt: evidence.updatedAt,
     evidenceDate: evidence.evidenceDate,
     amount: evidence.amount,
     currency: evidence.currency,

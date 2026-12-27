@@ -5,6 +5,8 @@ import 'package:life_log/common/theme/app_radius.dart';
 import 'package:life_log/common/theme/app_spacing.dart';
 import 'package:life_log/common/theme/theme_extensions.dart';
 import 'package:life_log/common/widgets/app_button.dart';
+import 'package:life_log/common/widgets/app_press_feedback.dart';
+import 'package:life_log/common/widgets/app_sheet_scaffold.dart';
 
 class PhotoActionSheetItem {
   final IconData icon;
@@ -26,96 +28,177 @@ Future<void> showPhotoActionSheet(
   BuildContext context, {
   String? title,
   required List<PhotoActionSheetItem> actions,
-}) {
-  return showAppBottomSheet<void>(
+}) async {
+  await showAppBottomSheet<void>(
     context: context,
     backgroundColor: Colors.transparent,
     isScrollControlled: true,
-    builder: (sheetContext) {
-      final theme = Theme.of(sheetContext);
-      final semantic = theme.semanticColors;
-      return SafeArea(
-        child: Container(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.9,
-          ),
-          padding: const EdgeInsets.fromLTRB(
-            AppSpacing.lg,
-            AppSpacing.md,
-            AppSpacing.lg,
-            AppSpacing.xl,
-          ),
-          decoration: BoxDecoration(
-            color: theme.colorScheme.surface,
-            borderRadius: const BorderRadius.vertical(
-              top: Radius.circular(AppRadius.sheet),
+    builder: (sheetContext) =>
+        _PhotoActionSheet(title: title, actions: actions),
+  );
+}
+
+class _PhotoActionSheet extends StatelessWidget {
+  final String? title;
+  final List<PhotoActionSheetItem> actions;
+
+  const _PhotoActionSheet({required this.title, required this.actions});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final semantic = theme.semanticColors;
+    return AppSheetScaffold(
+      scrollable: true,
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.lg,
+        0,
+        AppSpacing.lg,
+        AppSpacing.lg,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (title != null) ...[
+            Padding(
+              padding: const EdgeInsets.only(left: AppSpacing.xs),
+              child: Text(
+                title!,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0,
+                ),
+              ),
             ),
-            border: Border(
-              top: BorderSide(color: theme.colorScheme.outlineVariant),
+            const SizedBox(height: AppSpacing.md),
+          ],
+          Material(
+            color: colors.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (var index = 0; index < actions.length; index++) ...[
+                  if (index > 0)
+                    Divider(
+                      height: 1,
+                      thickness: 1,
+                      indent: 60,
+                      color: semantic.border.withValues(alpha: 0.62),
+                    ),
+                  _PhotoActionRow(
+                    action: actions[index],
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      actions[index].onTap();
+                    },
+                  ),
+                ],
+              ],
             ),
           ),
-          child: Material(
-            type: MaterialType.transparency,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
+        ],
+      ),
+    );
+  }
+}
+
+class _PhotoActionRow extends StatelessWidget {
+  final PhotoActionSheetItem action;
+  final VoidCallback onTap;
+
+  const _PhotoActionRow({required this.action, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final foreground = action.destructive
+        ? colors.onErrorContainer
+        : colors.onSurface;
+    final iconBackground = action.destructive
+        ? colors.errorContainer
+        : colors.primaryContainer;
+    final iconColor = action.destructive
+        ? colors.onErrorContainer
+        : colors.onPrimaryContainer;
+    final subtitle = action.subtitle?.trim();
+    final semanticLabel = subtitle == null || subtitle.isEmpty
+        ? action.title
+        : '${action.title}，$subtitle';
+
+    return Semantics(
+      button: true,
+      label: semanticLabel,
+      child: AppPressFeedback(
+        child: InkWell(
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 60),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.md,
+                vertical: AppSpacing.md,
+              ),
+              child: Row(
                 children: [
-                  Center(
-                    child: Container(
-                      width: 40,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: semantic.border.withValues(alpha: 0.9),
-                        borderRadius: BorderRadius.circular(2),
-                      ),
+                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: iconBackground,
+                      borderRadius: BorderRadius.circular(AppRadius.sm),
+                    ),
+                    child: Icon(action.icon, size: 20, color: iconColor),
+                  ),
+                  const SizedBox(width: AppSpacing.md),
+                  Expanded(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          action.title,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            color: foreground,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        if (subtitle != null && subtitle.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            subtitle,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: action.destructive
+                                  ? colors.onErrorContainer.withValues(
+                                      alpha: 0.82,
+                                    )
+                                  : colors.onSurfaceVariant,
+                              height: 1.35,
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
-                  if (title != null) ...[
-                    const SizedBox(height: AppSpacing.lg),
-                    Text(
-                      title,
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: AppSpacing.sm),
-                  ],
-                  ...actions.map(
-                    (action) => ListTile(
-                      minTileHeight: 56,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(AppRadius.lg),
-                      ),
-                      leading: Icon(
-                        action.icon,
-                        color: action.destructive
-                            ? theme.colorScheme.error
-                            : theme.colorScheme.primary,
-                      ),
-                      title: Text(
-                        action.title,
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      subtitle: action.subtitle == null
-                          ? null
-                          : Text(action.subtitle!),
-                      onTap: () {
-                        Navigator.of(sheetContext).pop();
-                        action.onTap();
-                      },
-                    ),
+                  const SizedBox(width: AppSpacing.sm),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    color: action.destructive
+                        ? colors.onErrorContainer.withValues(alpha: 0.72)
+                        : colors.onSurfaceVariant,
                   ),
                 ],
               ),
             ),
           ),
         ),
-      );
-    },
-  );
+      ),
+    );
+  }
 }
 
 Future<bool> confirmPhotoAction(
@@ -129,17 +212,55 @@ Future<bool> confirmPhotoAction(
   final result = await showDialog<bool>(
     context: context,
     builder: (dialogContext) {
+      final theme = Theme.of(dialogContext);
+      final colors = theme.colorScheme;
       return AlertDialog(
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppRadius.xl),
         ),
-        title: Text(title),
-        content: Text(message),
+        backgroundColor: colors.surfaceContainerHigh,
+        surfaceTintColor: Colors.transparent,
+        insetPadding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.xl,
+          vertical: AppSpacing.xxl,
+        ),
+        titlePadding: const EdgeInsets.fromLTRB(
+          AppSpacing.xl,
+          AppSpacing.xl,
+          AppSpacing.xl,
+          AppSpacing.sm,
+        ),
+        contentPadding: const EdgeInsets.fromLTRB(
+          AppSpacing.xl,
+          0,
+          AppSpacing.xl,
+          AppSpacing.lg,
+        ),
+        actionsPadding: const EdgeInsets.fromLTRB(
+          AppSpacing.lg,
+          0,
+          AppSpacing.lg,
+          AppSpacing.lg,
+        ),
+        title: Text(
+          title,
+          style: theme.textTheme.titleLarge?.copyWith(
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0,
+          ),
+        ),
+        content: Text(
+          message,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: colors.onSurfaceVariant,
+            height: 1.5,
+          ),
+        ),
         actions: [
           AppButton.text(
             label: cancelLabel,
             onPressed: () => Navigator.of(dialogContext).pop(false),
-            height: 42,
+            height: 48,
           ),
           AppButton(
             label: confirmLabel,
@@ -150,7 +271,7 @@ Future<bool> confirmPhotoAction(
             variant: destructive
                 ? AppButtonVariant.destructive
                 : AppButtonVariant.primary,
-            height: 42,
+            height: 48,
           ),
         ],
       );

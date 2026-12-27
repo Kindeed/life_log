@@ -16,6 +16,12 @@ abstract interface class ProjectLocalDataSource {
 
 final class DbProjectLocalDataSource implements ProjectLocalDataSource {
   const DbProjectLocalDataSource();
+  Future<void> rename(Project project, String previousName) async {
+    await serviceLocator<DbService>().addProject(
+      project,
+      renameFrom: previousName,
+    );
+  }
 
   @override
   Future<void> addProject(Project project) {

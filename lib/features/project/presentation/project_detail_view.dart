@@ -1,3 +1,8 @@
+import 'project_overview.dart';
+import 'project_plan_controller.dart';
+import 'project_task_editor.dart';
+import 'package:life_log/features/project/presentation/project_info_sheet.dart';
+import 'package:life_log/features/project/presentation/project_entry_panel.dart';
 import 'package:life_log/features/project/presentation/project_stage_field.dart';
 import 'package:life_log/features/photo/application/assign_photo_stage.dart';
 import 'package:life_log/common/widgets/app_sheet_scaffold.dart';
@@ -9,6 +14,8 @@ import 'package:life_log/features/project/presentation/project_channel_record.da
 import 'package:life_log/features/project/presentation/project_channel_group_header.dart';
 import 'package:life_log/features/project/presentation/project_channel_outline_row.dart';
 import 'package:life_log/features/project/presentation/project_channel_projection.dart';
+import 'package:life_log/features/project/presentation/project_detail_action_tile.dart';
+import 'package:life_log/features/project/presentation/project_detail_identity_notice.dart';
 import 'package:life_log/features/project/presentation/project_note_editor.dart';
 import 'package:life_log/features/project/presentation/project_note_cubit.dart';
 import 'package:life_log/features/project/domain/entities/project_note_entry.dart';
@@ -67,6 +74,8 @@ import 'package:life_log/features/profile/domain/repositories/profile_account_re
 
 class ProjectDetailView extends StatefulWidget {
   final String projectName;
+  final bool addFirst;
+  final bool openPending;
   final int? projectId;
 
   // 可选依赖，便于单测与解耦
@@ -89,6 +98,8 @@ class ProjectDetailView extends StatefulWidget {
   const ProjectDetailView({
     super.key,
     required this.projectName,
+    this.addFirst = false,
+    this.openPending = false,
     this.projectId,
     this.projectCubit,
     this.photoCubit,
@@ -111,7 +122,7 @@ class ProjectDetailView extends StatefulWidget {
   State<ProjectDetailView> createState() => _ProjectDetailViewState();
 }
 
-enum _ProjectDetailSection { channel, photos, ledger }
+enum _ProjectDetailSection { overview, channel, photos, ledger }
 
 class _ProjectDetailViewState extends State<ProjectDetailView> {
   late final ProjectCubit _projectCubit;
@@ -135,13 +146,45 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
   bool _ownsEvidenceCubit = false;
   bool _ownsExpenseCubit = false;
 
+  ProjectPlanController? _plans;
+  _ProjectDetailSection get _landing => _plans == null
+      ? _ProjectDetailSection.channel
+      : _ProjectDetailSection.overview;
+  void _planChanged() {
+    if (mounted) setState(() {});
+  }
+
   _ProjectDetailSection _section = _ProjectDetailSection.channel;
+  bool _sectionForward = true;
+  bool _directPending = false;
   ProjectEntry? get _project => widget.projectId == null
       ? _projectCubit.state.entryNamed(widget.projectName)
       : _projectCubit.state.entries
             .where((e) => e.id == widget.projectId)
             .firstOrNull;
   String get _projectName => _project?.name ?? widget.projectName;
+  List<ProjectEntry> get _sameNameProjects {
+    final project = _project;
+    if (project == null) return const [];
+    final key = project.name.trim().toLowerCase();
+    return _projectCubit.state.entries
+        .where((entry) => entry.name.trim().toLowerCase() == key)
+        .toList(growable: false);
+  }
+
+  bool get _hasNameCollision => _sameNameProjects.length > 1;
+
+  String? get _missingProjectWriteBlockReason =>
+      _project == null ? '项目信息尚未加载完成，暂时不能写入。' : null;
+
+  String? get _nameLinkedWriteBlockReason {
+    if (_project == null) return '项目信息尚未加载完成，暂时不能写入。';
+    if (_hasNameCollision && _project?.syncId?.isNotEmpty != true) {
+      return '同名项目缺少稳定关联编号，请先核对项目资料。';
+    }
+    return null;
+  }
+
   ProjectRecordScope get _scope => ProjectRecordScope(
     name: _projectName,
     id: _project?.id ?? widget.projectId,
@@ -159,9 +202,10 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
     notes: _notesCubit.state.entries,
     stage: _selectedStage,
     type: _selectedTimelineFilter,
+    exactIdentityOnly: _hasNameCollision,
   );
   List<ExpenseRecordEntry> get _directProjectExpenses => _records.expenses;
-  List<ExpenseRecordEntry> get _allProjectExpenses => _records.allExpenses;
+
   List<WorkLogEntry> get _projectTrips => _records.trips;
   List<ProjectNoteEntry> get _projectNotes => _records.notes;
   bool get _hasReadFailure =>
@@ -193,6 +237,38 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
   @override
   void initState() {
     super.initState();
+    if (widget.projectId != null &&
+        serviceLocator.isRegistered<ProjectPlanController>()) {
+      _plans = serviceLocator<ProjectPlanController>()
+        ..addListener(_planChanged);
+      _section = _landing;
+    }
+    if (widget.openPending) {
+      _section = _ProjectDetailSection.ledger;
+      _pendingOnly = true;
+      _directPending = true;
+    } else if (widget.addFirst) {
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        final route = ModalRoute.of(context);
+        if (route?.animation?.status == AnimationStatus.forward) {
+          final animation = route!.animation!;
+          final done = Completer<void>();
+          void listener(AnimationStatus status) {
+            if (status != AnimationStatus.forward) {
+              animation.removeStatusListener(listener);
+              done.complete();
+            }
+          }
+
+          animation.addStatusListener(listener);
+          await done.future;
+        }
+        if (mounted && route?.isCurrent == true && _project != null) {
+          _showAddRecordActions();
+        }
+      });
+    }
     _imagePicker = widget.imagePicker ?? ImagePicker();
     _coverFileStore = widget.coverFileStore ?? const ProjectCoverFileStore();
     if (widget.projectCubit != null) {
@@ -266,10 +342,28 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
             : null);
   }
 
+  @override
+  void didUpdateWidget(covariant ProjectDetailView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!oldWidget.openPending && widget.openPending) {
+      setState(() {
+        _section = _ProjectDetailSection.ledger;
+        _pendingOnly = true;
+        _directPending = true;
+        _sectionForward = true;
+      });
+    }
+  }
+
   void _openSection(_ProjectDetailSection section) {
     if (_photoBatchBusy) return;
+    final previousDepth = _section.index;
+    final nextDepth = section.index;
     setState(() {
+      _sectionForward = nextDepth >= previousDepth;
       _section = section;
+      _directPending = false;
+      _pendingOnly = false;
       _selectedPhotoIds.clear();
       _isMultiSelectMode = false;
     });
@@ -279,9 +373,20 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
     if (_photoBatchBusy) return;
     if (_isMultiSelectMode) {
       _exitMultiSelectMode();
+    } else if (_section == _ProjectDetailSection.ledger && _directPending) {
+      Navigator.of(context).maybePop();
     } else {
-      _openSection(_ProjectDetailSection.channel);
+      _openSection(_landing);
     }
+  }
+
+  void _handleSectionBack() {
+    if (_photoBatchBusy) return;
+    if (_section == _ProjectDetailSection.ledger && _directPending) {
+      Navigator.of(context).maybePop();
+      return;
+    }
+    _returnToChannel();
   }
 
   Stream<void> _watchAccountScope() {
@@ -317,7 +422,9 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
       _channelMonths = const [];
       _detailPageStorage = PageStorageBucket();
       _channelPageStorage.clear();
-      _section = _ProjectDetailSection.channel;
+      _section = _landing;
+      _directPending = false;
+      _pendingOnly = false;
       _selectedPhotoIds.clear();
       _isMultiSelectMode = false;
     });
@@ -372,6 +479,8 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
 
   @override
   void dispose() {
+    _plans?.removeListener(_planChanged);
+    _plans?.dispose();
     _projectSubscription?.cancel();
     _notesSubscription?.cancel();
     _accountSubscription?.cancel();
@@ -432,7 +541,9 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
                         }
                         return PopScope<void>(
                           canPop:
-                              _section == _ProjectDetailSection.channel &&
+                              (_section == _landing ||
+                                  (_section == _ProjectDetailSection.ledger &&
+                                      _directPending)) &&
                               !_isMultiSelectMode &&
                               !_photoBatchBusy,
                           onPopInvokedWithResult: (didPop, _) {
@@ -447,44 +558,51 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
                             ),
                             body: Column(
                               children: [
-                                Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    4,
-                                    0,
-                                    12,
-                                    4,
+                                if (!_directPending && !_isMultiSelectMode)
+                                  _ProjectViews(
+                                    overview: _plans != null,
+                                    value: _section,
+                                    onChange: _openSection,
                                   ),
-                                  child: Row(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Expanded(
-                                        child: ProjectChannelStageBar(
-                                          selectedStage: _selectedStage,
-                                          stageCount: stageSummaries
-                                              .where((s) => s.name.isNotEmpty)
-                                              .length,
-                                          recordCount: _visibleRecordCount(
-                                            photos.length,
-                                            evidence,
+                                if (_section != _ProjectDetailSection.overview)
+                                  Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      4,
+                                      0,
+                                      12,
+                                      4,
+                                    ),
+                                    child: Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Expanded(
+                                          child: ProjectChannelStageBar(
+                                            selectedStage: _selectedStage,
+                                            stageCount: stageSummaries
+                                                .where((s) => s.name.isNotEmpty)
+                                                .length,
+                                            recordCount: _visibleRecordCount(
+                                              photos.length,
+                                              evidence,
+                                            ),
+                                            onSelect:
+                                                _photoBatchBusy ||
+                                                    _project == null
+                                                ? null
+                                                : () => _chooseStage(
+                                                    stageSummaries,
+                                                  ),
                                           ),
-                                          onSelect:
-                                              _photoBatchBusy ||
-                                                  _project == null
-                                              ? null
-                                              : () => _chooseStage(
-                                                  stageSummaries,
-                                                ),
                                         ),
-                                      ),
-                                      if (_section ==
-                                          _ProjectDetailSection.channel) ...[
-                                        _buildDateDirectoryMenu(),
-                                        _buildRecordFilter(),
+                                        if (_section ==
+                                            _ProjectDetailSection.channel) ...[
+                                          _buildDateDirectoryMenu(),
+                                          _buildRecordFilter(),
+                                        ],
                                       ],
-                                    ],
+                                    ),
                                   ),
-                                ),
                                 if (_project?.isLocalArchive == true)
                                   Padding(
                                     padding: const EdgeInsets.fromLTRB(
@@ -498,6 +616,11 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
                                       style: theme.textTheme.bodySmall
                                           ?.copyWith(color: secondary),
                                     ),
+                                  ),
+                                if (_hasNameCollision && _project != null)
+                                  ProjectDetailIdentityNotice(
+                                    projectId: _project!.id,
+                                    sameNameCount: _sameNameProjects.length,
                                   ),
                                 if (_hasReadFailure)
                                   Flexible(
@@ -518,6 +641,8 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
                                     key: ValueKey(_accountReloadGeneration),
                                     bucket: _detailPageStorage,
                                     child: _buildSectionBody(switch (_section) {
+                                      _ProjectDetailSection.overview =>
+                                        _overview(records),
                                       _ProjectDetailSection.channel =>
                                         PageStorage(
                                           key: ValueKey((
@@ -565,10 +690,14 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
                                     onAdd: _showAddRecordActions,
                                   )
                                 : null,
+                            floatingActionButtonAnimator:
+                                FloatingActionButtonAnimator.noAnimation,
                             floatingActionButtonLocation:
                                 FloatingActionButtonLocation.endFloat,
                             floatingActionButton:
                                 _isMultiSelectMode ||
+                                    _section ==
+                                        _ProjectDetailSection.overview ||
                                     _section == _ProjectDetailSection.channel
                                 ? null
                                 : AppFloatingActionPill(
@@ -593,15 +722,69 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
     );
   }
 
+  Widget _overview(ProjectChannelProjection records) {
+    final p = _project;
+    final controller = _plans;
+    if (p == null || controller == null) {
+      return Center(child: Text(_sourcesLoading ? '正在加载项目…' : '项目已不可用，请返回列表'));
+    }
+    void show(
+      _ProjectDetailSection view, {
+      bool pending = false,
+      String type = '全部',
+    }) {
+      _selectedStage = null;
+      _selectedTimelineFilter = type;
+      _openSection(view);
+      _pendingOnly = pending;
+    }
+
+    return ProjectOverview(
+      project: p,
+      controller: controller,
+      projects: _projectCubit.state.entries,
+      records: records,
+      partial: _hasReadFailure || _sourcesLoading,
+      refresh: _refreshRecords,
+      stages: () => _showProjectStagesDialog(p),
+      ledger: () => show(_ProjectDetailSection.ledger),
+      pending: () => show(_ProjectDetailSection.ledger, pending: true),
+      photos: () => show(_ProjectDetailSection.photos),
+      activity: () => show(_ProjectDetailSection.channel),
+      trip: () => show(_ProjectDetailSection.channel, type: '出差'),
+      write: (stage) => _openNoteEditor(stageOverride: stage ?? ''),
+    );
+  }
+
+  String? get _writingStage =>
+      _section == _ProjectDetailSection.overview && _project != null
+      ? _plans?.plan(_project!).current
+      : _selectedStage;
+
   Widget _buildSectionBody(Widget child) {
     final keyed = KeyedSubtree(key: ValueKey(_section), child: child);
     final duration = AppMotion.duration(context, AppMotion.normal);
     if (duration == Duration.zero) return keyed;
     return AnimatedSwitcher(
+      key: const ValueKey('project-detail-section-switcher'),
+      // Only paint the incoming list. Old text must not show through a sparse grid.
+      layoutBuilder: (current, _) => current ?? const SizedBox.shrink(),
       duration: duration,
-      reverseDuration: AppMotion.pageExit,
+      reverseDuration: AppMotion.duration(context, AppMotion.pageExit),
       switchInCurve: AppMotion.standardDecelerate,
       switchOutCurve: AppMotion.standard,
+      transitionBuilder: (child, animation) {
+        return FadeTransition(
+          opacity: Tween<double>(begin: 0.55, end: 1).animate(animation),
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: Offset(_sectionForward ? 0.045 : -0.045, 0),
+              end: Offset.zero,
+            ).animate(animation),
+            child: child,
+          ),
+        );
+      },
       child: keyed,
     );
   }
@@ -706,46 +889,137 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
   }
 
   void _showAddRecordActions() {
-    showPhotoActionSheet(
-      context,
-      title: '添加到「$_projectName」',
-      actions: [
-        if (_project != null)
-          PhotoActionSheetItem(
-            icon: Icons.edit_note_rounded,
-            title: '写文字记录',
-            subtitle: _selectedStage == null
-                ? '设备状态、现场进展、沟通与跟进事项'
-                : '记录到${_selectedStage!.isEmpty ? '未分阶段' : '「$_selectedStage」'}',
-            onTap: _openNoteEditor,
+    final missingProjectReason = _missingProjectWriteBlockReason;
+    final nameLinkedReason = _nameLinkedWriteBlockReason;
+    final actions = <({PhotoActionSheetItem item, String? disabledReason})>[
+      if (_plans != null &&
+          _project != null &&
+          _project!.isLocalArchive == false) ...[
+        (
+          item: PhotoActionSheetItem(
+            icon: Icons.task_alt_rounded,
+            title: '新增待办',
+            subtitle: '设置下一步和截止日期',
+            onTap: () => editPlanItem(
+              context,
+              _plans!,
+              _plans!.plan(_project!),
+              stage: _writingStage,
+            ),
           ),
-        PhotoActionSheetItem(
+          disabledReason: _plans!.ready ? null : '正在读取计划',
+        ),
+        (
+          item: PhotoActionSheetItem(
+            icon: Icons.schedule_rounded,
+            title: '记录工作',
+            subtitle: '关联本项目的出勤和加班',
+            onTap: () => openWorkLogEditorSheet(
+              context,
+              selectedDate: DateTime.now(),
+              initialType: WorkLogEntryType.work,
+              initialProject: _project,
+              initialProjectStageName: _writingStage,
+              onSavedOrDeleted: _plans!.reload,
+            ),
+          ),
+          disabledReason: missingProjectReason,
+        ),
+      ],
+      (
+        item: PhotoActionSheetItem(
+          icon: Icons.edit_note_rounded,
+          title: '写文字记录',
+          subtitle: _writingStage == null
+              ? '设备状态、现场进展、沟通与跟进事项'
+              : '记录到${_writingStage!.isEmpty ? '未分阶段' : '「$_writingStage」'}',
+          onTap: _openNoteEditor,
+        ),
+        disabledReason: missingProjectReason,
+      ),
+      (
+        item: PhotoActionSheetItem(
           icon: Icons.photo_camera_outlined,
           title: QuickActionLabels.addPhoto,
           subtitle: '拍摄或导入现场照片',
           onTap: _showAddPhotoActions,
         ),
-        if (_project?.isLocalArchive != true) ...[
-          PhotoActionSheetItem(
+        disabledReason: missingProjectReason,
+      ),
+      if (_project?.isLocalArchive != true) ...[
+        (
+          item: PhotoActionSheetItem(
             icon: Icons.luggage_outlined,
             title: '记录出差',
             subtitle: '关联当前项目与所查看的阶段',
             onTap: _openAddTrip,
           ),
-          PhotoActionSheetItem(
+          disabledReason: missingProjectReason,
+        ),
+        (
+          item: PhotoActionSheetItem(
             icon: Icons.payments_outlined,
             title: QuickActionLabels.recordExpense,
             subtitle: '记录一笔实际支出',
             onTap: _openAddExpense,
           ),
-          PhotoActionSheetItem(
+          disabledReason: nameLinkedReason,
+        ),
+        (
+          item: PhotoActionSheetItem(
             icon: Icons.receipt_long_outlined,
             title: QuickActionLabels.addEvidence,
             subtitle: '保存发票、付款截图或报销材料',
             onTap: _showEvidenceAddActions,
           ),
-        ],
+          disabledReason: nameLinkedReason,
+        ),
       ],
+    ];
+    showAppBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheet) => AppSheetScaffold(
+        title: '添加记录',
+        scrollable: true,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ProjectContextBar(
+              label: '添加到「$_projectName」',
+              icon: Icons.folder_open_rounded,
+              detail: _writingStage == null
+                  ? '全部阶段 · 可在录入时选择阶段'
+                  : _writingStage!.isEmpty
+                  ? '未分阶段'
+                  : '当前阶段 · $_writingStage',
+            ),
+            const SizedBox(height: 16),
+            for (final action in actions) ...[
+              if (action.disabledReason != null)
+                ProjectDetailDisabledActionTile(
+                  key: ValueKey('disabled-${action.item.title}'),
+                  icon: action.item.icon,
+                  title: action.item.title,
+                  reason: action.disabledReason!,
+                )
+              else
+                ProjectActionTile(
+                  icon: action.item.icon,
+                  title: action.item.title,
+                  subtitle: action.item.subtitle,
+                  onTap: () {
+                    if (ModalRoute.of(sheet)?.isCurrent != true) return;
+                    Navigator.of(sheet).pop();
+                    action.item.onTap();
+                  },
+                ),
+              const SizedBox(height: 8),
+            ],
+          ],
+        ),
+      ),
     );
   }
 
@@ -756,25 +1030,35 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
     List<PhotoEntry> projectPhotos,
   ) {
     final title = switch (_section) {
+      _ProjectDetailSection.overview ||
       _ProjectDetailSection.channel => _projectName,
       _ProjectDetailSection.photos => '项目照片',
-      _ProjectDetailSection.ledger => '项目账目',
+      _ProjectDetailSection.ledger =>
+        _directPending && _pendingOnly ? '待报销' : '项目账目',
     };
-    final subtitle = _section == _ProjectDetailSection.channel
-        ? project?.isLocalArchive == true
-              ? '本地保留'
-              : project?.status.label ?? '项目记录'
+    final projectStatus = project?.isLocalArchive == true
+        ? '本地保留'
+        : project?.status.label ?? '项目记录';
+    final subtitle =
+        _section == _ProjectDetailSection.channel ||
+            _section == _ProjectDetailSection.overview
+        ? project != null && project.id > 0
+              ? '#${project.id} · $projectStatus${_section != _ProjectDetailSection.channel || _selectedTimelineFilter == '全部' ? '' : ' · 仅看$_selectedTimelineFilter'}'
+              : projectStatus
         : _projectName;
     final scaler = MediaQuery.textScalerOf(context);
     final titleHeight = scaler.scale(22) * 1.25 + scaler.scale(12) * 1.3 + 12;
     return AppBar(
       titleSpacing: 0,
       toolbarHeight: titleHeight > 68 ? titleHeight : 68,
-      leading: _section == _ProjectDetailSection.channel
+      leading: _section == _landing
           ? null
           : IconButton(
-              tooltip: '返回项目记录',
-              onPressed: _photoBatchBusy ? null : _returnToChannel,
+              tooltip:
+                  _section == _ProjectDetailSection.ledger && _directPending
+                  ? '返回项目列表'
+                  : '返回项目记录',
+              onPressed: _photoBatchBusy ? null : _handleSectionBack,
               icon: const Icon(Icons.arrow_back_rounded),
             ),
       title: Column(
@@ -826,17 +1110,11 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
             child: const Text("取消"),
           ),
         ] else ...[
-          if (_section != _ProjectDetailSection.photos)
+          if (_section == _ProjectDetailSection.overview && project != null)
             IconButton(
-              tooltip: '查看照片',
-              icon: const Icon(Icons.photo_library_outlined),
-              onPressed: () => _openSection(_ProjectDetailSection.photos),
-            ),
-          if (_section != _ProjectDetailSection.ledger)
-            IconButton(
-              tooltip: '查看账目',
-              icon: const Icon(Icons.receipt_long_outlined),
-              onPressed: () => _openSection(_ProjectDetailSection.ledger),
+              tooltip: '添加记录',
+              onPressed: _showAddRecordActions,
+              icon: const Icon(Icons.add_rounded),
             ),
           if (_section == _ProjectDetailSection.photos &&
               projectPhotos.isNotEmpty)
@@ -851,6 +1129,13 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
             onSelected: (action) {
               if (project == null) return;
               switch (action) {
+                case 'info':
+                  showProjectInfoSheet(
+                    context,
+                    project: project,
+                    cubit: _projectCubit,
+                  );
+                  break;
                 case 'stages':
                   _showProjectStagesDialog(project);
                   break;
@@ -869,6 +1154,17 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
               }
             },
             itemBuilder: (context) => [
+              if (project != null)
+                const PopupMenuItem(
+                  value: 'info',
+                  child: Row(
+                    children: [
+                      Icon(Icons.info_outline_rounded, size: 20),
+                      SizedBox(width: 8),
+                      Text('项目资料'),
+                    ],
+                  ),
+                ),
               const PopupMenuItem(
                 value: 'stages',
                 child: Row(
@@ -921,9 +1217,10 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
                     ],
                   ),
                 ),
-              const PopupMenuItem(
+              PopupMenuItem(
+                enabled: !_hasNameCollision,
                 value: 'delete',
-                child: Row(
+                child: const Row(
                   children: [
                     Icon(
                       Icons.delete_outline_rounded,
@@ -942,28 +1239,45 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
     );
   }
 
-  Future<void> _openNoteEditor({ProjectNoteEntry? existing}) async {
+  Future<void> _openNoteEditor({
+    ProjectNoteEntry? existing,
+    String? stageOverride,
+  }) async {
     final project = _project;
     if (project == null) return;
     final changed = await showProjectNoteEditor(
       context,
       project: project,
       existing: existing,
-      initialStage: _selectedStage,
+      initialStage: stageOverride ?? _writingStage,
     );
     if (mounted && changed == true) {
       unawaited(_notesCubit.loadEntries(background: true));
     }
   }
 
-  Future<void> _openAddTrip() => openWorkLogEditorSheet(
-    context,
-    selectedDate: DateTime.now(),
-    initialType: WorkLogEntryType.businessTrip,
-    initialProject: _project,
-    initialProjectStageName: _selectedStage,
-    onSavedOrDeleted: _tripsCubit.loadEntries,
-  );
+  Future<void> _openAddTrip() async {
+    final reason = _missingProjectWriteBlockReason;
+    if (reason != null) {
+      _showBlockedWrite(reason);
+      return;
+    }
+    await openWorkLogEditorSheet(
+      context,
+      selectedDate: DateTime.now(),
+      initialType: WorkLogEntryType.businessTrip,
+      initialProject: _project,
+      initialProjectStageName: _writingStage,
+      onSavedOrDeleted: _tripsCubit.loadEntries,
+    );
+  }
+
+  void _showBlockedWrite(String reason) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(reason)));
+  }
 
   Future<void> _pickProjectCover(ProjectEntry project) async {
     final image = await _imagePicker.pickImage(source: ImageSource.gallery);
@@ -1314,7 +1628,7 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
     VoidCallback? onTap,
     required Widget child,
   }) {
-    final radius = BorderRadius.circular(AppRadius.sm);
+    final radius = BorderRadius.circular(AppRadius.md);
     final content = Padding(padding: const EdgeInsets.all(16), child: child);
     return Material(
       key: key,
@@ -1392,7 +1706,10 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: large ? 2 : 3,
+          crossAxisCount:
+              (MediaQuery.sizeOf(context).width / (large ? 160 : 122))
+                  .floor()
+                  .clamp(large ? 2 : 3, 6),
           crossAxisSpacing: 8.w,
           mainAxisSpacing: 10.h,
           mainAxisExtent: large ? 200 : 160,
@@ -1433,18 +1750,23 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(AppRadius.sm),
-                        child: AppLocalThumbnail(
-                          filePath: photo.filePath,
-                          errorBuilder: (ctx, err, stack) => Semantics(
-                            label: '照片文件不可用',
-                            child: ColoredBox(
-                              color: theme.semanticColors.mutedSurface,
-                              child: Center(
-                                child: Icon(
-                                  Icons.broken_image_rounded,
-                                  color: textSecondary,
+                      AnimatedScale(
+                        scale: isSelected ? .91 : 1,
+                        duration: AppMotion.duration(context, AppMotion.fast),
+                        curve: AppMotion.standard,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(AppRadius.sm),
+                          child: AppLocalThumbnail(
+                            filePath: photo.filePath,
+                            errorBuilder: (ctx, err, stack) => Semantics(
+                              label: '照片文件不可用',
+                              child: ColoredBox(
+                                color: theme.semanticColors.mutedSurface,
+                                child: Center(
+                                  child: Icon(
+                                    Icons.broken_image_rounded,
+                                    color: textSecondary,
+                                  ),
                                 ),
                               ),
                             ),
@@ -1576,26 +1898,55 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
         .where((e) => e.status != EvidenceEntryStatus.reimbursed)
         .length;
     final filtered = _pendingOnly && pending > 0;
+    final outstanding = <String, double>{};
+    var missing = 0;
+    for (final item in projectEvidence) {
+      if (item.status == EvidenceEntryStatus.reimbursed) continue;
+      if (item.amount == null) {
+        missing++;
+        continue;
+      }
+      outstanding.update(
+        item.currency,
+        (sum) => sum + item.amount!,
+        ifAbsent: () => item.amount!,
+      );
+    }
     final rows = <Object>[
       _ledgerSurface(
         theme,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              '已记录支出',
-              style: theme.textTheme.labelLarge?.copyWith(color: textSecondary),
-            ),
-            const SizedBox(height: 8),
-            if (totals.isEmpty)
-              Text(formatMoney(0), style: theme.textTheme.headlineSmall),
-            for (final currency in (totals.keys.toList()..sort()))
+            if (filtered) ...[
+              Text('待报销金额', style: theme.textTheme.labelLarge),
+              for (final currency in outstanding.keys.toList()..sort())
+                Text(
+                  projectAmount(outstanding[currency]!, currency),
+                  style: theme.textTheme.headlineSmall?.copyWith(
+                    color: theme.colorScheme.primary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              if (missing > 0) Text('$missing 份未填金额'),
+            ] else ...[
               Text(
-                projectAmount(totals[currency]!, currency),
-                style: theme.textTheme.headlineSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
+                '已记录支出',
+                style: theme.textTheme.labelLarge?.copyWith(
+                  color: textSecondary,
                 ),
               ),
+              const SizedBox(height: 8),
+              if (totals.isEmpty)
+                Text(formatMoney(0), style: theme.textTheme.headlineSmall),
+              for (final currency in (totals.keys.toList()..sort()))
+                Text(
+                  projectAmount(totals[currency]!, currency),
+                  style: theme.textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+            ],
             const SizedBox(height: 8),
             Text(
               '${expenses.length} 笔支出 · ${projectEvidence.length} 份凭证 · $pending 份未报销',
@@ -1603,7 +1954,7 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
             ),
             const SizedBox(height: 4),
             Text(
-              '仅统计支出明细，凭证金额单独展示。',
+              filtered ? '按币种汇总待报销凭证，不计入支出。' : '仅统计支出明细，凭证金额单独展示。',
               style: theme.textTheme.bodySmall?.copyWith(color: textSecondary),
             ),
           ],
@@ -1734,12 +2085,21 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
       }
       return;
     }
+    if (record == null) {
+      final reason = _nameLinkedWriteBlockReason;
+      if (reason != null) {
+        _showBlockedWrite(reason);
+        return;
+      }
+    }
     unawaited(
       openExpenseRecordEditorPage(
         context,
         entry: record,
         initialProjectName: _projectName,
-        initialProjectStageName: _selectedStage,
+        initialProjectId: _project?.id,
+        initialProjectSyncId: _project?.syncId,
+        initialProjectStageName: _writingStage,
         onSavedOrDeleted: _expenseCubit.loadEntries,
       ),
     );
@@ -1772,6 +2132,11 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
   );
 
   void _showAddPhotoActions() {
+    final reason = _missingProjectWriteBlockReason;
+    if (reason != null) {
+      _showBlockedWrite(reason);
+      return;
+    }
     showPhotoActionSheet(
       context,
       title: "添加照片",
@@ -1785,7 +2150,7 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
                 context,
                 initialProject: _projectName,
                 initialProjectId: _project?.id,
-                initialProjectStageName: _selectedStage,
+                initialProjectStageName: _writingStage,
                 onSaved: _photoCubit.loadEntries,
               ),
             );
@@ -1794,14 +2159,14 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
         PhotoActionSheetItem(
           icon: Icons.photo_library_rounded,
           title: "从相册导入",
-          subtitle: "导入后请求删除系统相册原图",
+          subtitle: "复制到项目，保留相册原图",
           onTap: () {
             unawaited(
               importPhotoFromGallery(
                 context,
                 initialProject: _projectName,
                 initialProjectId: _project?.id,
-                initialProjectStageName: _selectedStage,
+                initialProjectStageName: _writingStage,
                 onSaved: _photoCubit.loadEntries,
               ),
             );
@@ -1814,10 +2179,17 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
   void _openAddExpense() => _openExpenseEditor();
 
   void _showEvidenceAddActions() {
+    final reason = _nameLinkedWriteBlockReason;
+    if (reason != null) {
+      _showBlockedWrite(reason);
+      return;
+    }
     showEvidenceAddActions(
       context,
       initialProject: _projectName,
-      initialProjectStageName: _selectedStage,
+      initialProjectId: _project?.id,
+      initialProjectSyncId: _project?.syncId,
+      initialProjectStageName: _writingStage,
       title: "添加凭证",
       manualSubtitle: "没有图片时再补充文字",
     );
@@ -1997,6 +2369,10 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
   }
 
   Future<void> _showDeleteProjectDialog(ProjectEntry project) async {
+    if (_hasNameCollision) {
+      _showBlockedWrite('发现同名项目，删除可能按名称级联，已停用。请先在项目列表中核对并整理同名项目。');
+      return;
+    }
     final messenger = ScaffoldMessenger.of(context);
     await _notesCubit.loadEntries(background: true);
     if (!mounted) return;
@@ -2006,24 +2382,15 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
       );
       return;
     }
-    final projectPhotos = _photoCubit.state.entries
-        .where((e) => _scope.contains(name: e.projectName, id: e.projectId))
-        .toList();
-    final evidenceItems = _evidenceCubit.state.entries
-        .where(
-          (e) => _scope.contains(
-            name: e.projectName,
-            id: e.projectId,
-            syncId: e.projectSyncId,
-          ),
-        )
-        .toList();
-    final expenseItems = _allProjectExpenses;
+    final records = _records;
+    final projectPhotos = records.allPhotos;
+    final evidenceItems = records.allEvidence;
+    final expenseItems = records.allExpenses;
     final mediaCount = projectPhotos.length;
     final evidenceCount = evidenceItems.length;
     final expenseCount = expenseItems.length;
-    final tripCount = _tripsCubit.state.entries.length;
-    final noteCount = _notesCubit.state.entries.length;
+    final tripCount = records.allTrips.length;
+    final noteCount = records.allNotes.length;
     final hasChildren =
         evidenceCount + expenseCount + tripCount + noteCount > 0;
     final message = hasChildren
@@ -2035,7 +2402,9 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
     final confirmed = await confirmPhotoAction(
       context,
       title: "删除项目",
-      message: message,
+      message: _plans == null
+          ? message
+          : '$message\n项目待办、阶段进度与定员也会删除，关联的工作记录保留并解除归属。',
       confirmLabel: "删除",
       destructive: true,
     );
@@ -2070,23 +2439,11 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
         project: project,
         cubit: _projectCubit,
         historicalNames: [
-          ..._photoCubit.state.entries
-              .where(
-                (e) => _scope.contains(name: e.projectName, id: e.projectId),
-              )
-              .map((e) => e.projectStageName ?? ''),
-          ..._allProjectExpenses.map((e) => e.projectStageName ?? ''),
-          ..._evidenceCubit.state.entries
-              .where(
-                (e) => _scope.contains(
-                  name: e.projectName,
-                  id: e.projectId,
-                  syncId: e.projectSyncId,
-                ),
-              )
-              .map((e) => e.projectStageName ?? ''),
-          ..._tripsCubit.state.entries.map((e) => e.projectStageName ?? ''),
-          ..._notesCubit.state.entries.map((e) => e.projectStageName ?? ''),
+          ..._records.allPhotos.map((e) => e.projectStageName ?? ''),
+          ..._records.allExpenses.map((e) => e.projectStageName ?? ''),
+          ..._records.allEvidence.map((e) => e.projectStageName ?? ''),
+          ..._records.allTrips.map((e) => e.projectStageName ?? ''),
+          ..._records.allNotes.map((e) => e.projectStageName ?? ''),
         ],
       );
 
@@ -2095,7 +2452,8 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
       ...summaries.where((s) => s.name.isNotEmpty),
       ...summaries.where((s) => s.name.isEmpty),
     ];
-    await showAppBottomSheet<void>(
+    final source = _project;
+    final writeStage = await showAppBottomSheet<String>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -2105,7 +2463,7 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('选择阶段，查看或补记这一环节的记录。'),
+            const Text('点阶段筛选记录，点右侧的笔直接补记。'),
             ListTile(
               title: const Text('全部阶段'),
               trailing: _selectedStage == null
@@ -2130,6 +2488,13 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
                 subtitle: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (ordered[index].latestNote case final note?)
+                      Text(
+                        '${formatDateYmd(note.date)} · ${note.content.trim()}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(sheetContext).textTheme.bodyMedium,
+                      ),
                     Wrap(
                       spacing: 12,
                       runSpacing: 4,
@@ -2145,7 +2510,20 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
                       Text(projectAmount(ordered[index].totals[code]!, code)),
                   ],
                 ),
-                trailing: _selectedStage == ordered[index].name
+                selected: _selectedStage == ordered[index].name,
+                selectedTileColor: Theme.of(
+                  sheetContext,
+                ).colorScheme.surfaceContainerLow,
+                trailing: source == null
+                    ? null
+                    : IconButton(
+                        tooltip:
+                            '补记${ordered[index].name.isEmpty ? "未分阶段" : ordered[index].name}',
+                        onPressed: () =>
+                            Navigator.of(sheetContext).pop(ordered[index].name),
+                        icon: const Icon(Icons.edit_note_rounded),
+                      ),
+                leading: _selectedStage == ordered[index].name
                     ? const Icon(Icons.check_rounded)
                     : null,
                 onTap: () {
@@ -2172,6 +2550,13 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
         ),
       ),
     );
+    if (!mounted ||
+        writeStage == null ||
+        source == null ||
+        source != _project) {
+      return;
+    }
+    await _openNoteEditor(stageOverride: writeStage);
   }
 
   String _stageRecordSummary(ProjectStageSummary stage) {
@@ -2234,4 +2619,90 @@ List<WorkLogEntry> entriesForProjectTrips(
             entry.projectName?.trim() == normalizedProjectName,
       )
       .toList(growable: false);
+}
+
+class _ProjectViews extends StatelessWidget {
+  final bool overview;
+  const _ProjectViews({
+    required this.overview,
+    required this.value,
+    required this.onChange,
+  });
+  final _ProjectDetailSection value;
+  final ValueChanged<_ProjectDetailSection> onChange;
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final views = [
+      if (overview) (_ProjectDetailSection.overview, '概览', '项目概览'),
+      (_ProjectDetailSection.channel, '动态', '返回项目动态'),
+      (_ProjectDetailSection.photos, '照片', '查看照片'),
+      (_ProjectDetailSection.ledger, '账目', '查看账目'),
+    ];
+    final index = views.indexWhere((v) => v.$1 == value);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+      child: Material(
+        color: colors.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: AnimatedAlign(
+                  duration: AppMotion.duration(context, AppMotion.normal),
+                  curve: AppMotion.emphasized,
+                  alignment: AlignmentDirectional(
+                    2 * index / (views.length - 1) - 1,
+                    0,
+                  ),
+                  child: FractionallySizedBox(
+                    widthFactor: 1 / views.length,
+                    heightFactor: 1,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: colors.primaryContainer,
+                        borderRadius: BorderRadius.circular(AppRadius.md),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Row(
+              children: [
+                for (final v in views)
+                  Expanded(
+                    child: Semantics(
+                      selected: v.$1 == value,
+                      child: Tooltip(
+                        message: v.$3,
+                        child: TextButton(
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(48, 48),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 4,
+                              vertical: 8,
+                            ),
+                            foregroundColor: value == v.$1
+                                ? colors.onPrimaryContainer
+                                : colors.onSurfaceVariant,
+                          ),
+                          onPressed: () {
+                            if (v.$1 != value) onChange(v.$1);
+                          },
+                          child: Text(v.$2),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }

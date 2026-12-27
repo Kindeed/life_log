@@ -74,6 +74,35 @@ void main() {
   }
 
   test(
+    'ledger requires unambiguous identity and rejects conflicting keys',
+    () async {
+      final local = _LocalWrites();
+      final cloud = _CloudRequests();
+      addTearDown(cloud.finish);
+      final repo = ProjectRepository(
+        localDataSource: local,
+        syncGateway: cloud,
+      );
+      local.listed.addAll([
+        for (final id in [7, 18])
+          Project()
+            ..name = '北辰'
+            ..id = id
+            ..syncId = 'p-$id',
+      ]);
+      await expectLater(
+        repo.resolveLedgerProject('北辰', null, null),
+        throwsStateError,
+      );
+      await expectLater(
+        repo.resolveLedgerProject('北辰', 18, 'p-7'),
+        throwsStateError,
+      );
+      expect((await repo.resolveLedgerProject('北辰', 18, 'p-18')).id, 18);
+      expect(local.rows, isEmpty);
+    },
+  );
+  test(
     'expense and evidence linking use durable project identity without awaiting its cloud request',
     () async {
       final local = _LocalWrites();
@@ -296,6 +325,9 @@ class _LocalWrites
     return evidence.id;
   }
 
+  @override
+  Future<List<Project>> getAllProjects() async => listed;
+  final listed = <Project>[];
   @override
   Future<Project> ensureProject(String name, {bool syncable = false}) async =>
       Project()

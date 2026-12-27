@@ -4,7 +4,12 @@ import 'package:life_log/features/project/domain/entities/project_note_entry.dar
 import 'package:life_log/features/project/domain/entities/project_record_scope.dart';
 import 'package:life_log/features/project/domain/repositories/project_note_repository_port.dart';
 
-final class ProjectNoteRepository implements ProjectNoteRepositoryPort {
+final class ProjectNoteRepository
+    implements ProjectNoteRepositoryPort, ProjectNoteDirectoryPort {
+  @override
+  Future<List<ProjectNoteEntry>> readDirectoryNotes() async =>
+      (await _dao.readDirectoryNotes()).map(_toEntry).toList(growable: false);
+
   final ProjectNoteDao _dao;
 
   const ProjectNoteRepository(this._dao);

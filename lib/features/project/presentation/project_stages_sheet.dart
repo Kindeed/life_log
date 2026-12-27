@@ -1,3 +1,4 @@
+import 'package:life_log/features/project/presentation/project_entry_panel.dart';
 import 'package:flutter/material.dart';
 import 'package:life_log/common/widgets/app_bottom_sheet.dart';
 import 'package:life_log/common/widgets/app_button.dart';
@@ -76,6 +77,14 @@ class _StagesSheetState extends State<_StagesSheet> {
     super.dispose();
   }
 
+  void _move(int from, int to) {
+    if (_saving || from == to) return;
+    setState(() {
+      final name = _names.removeAt(from);
+      _names.insert(to, name);
+    });
+  }
+
   void _append() {
     final name = _name.text.trim();
     if (name.isEmpty) {
@@ -137,43 +146,101 @@ class _StagesSheetState extends State<_StagesSheet> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('按工作顺序添加阶段；之前的阶段和记录会一直保留。'),
+            ProjectContextBar(
+              label: widget.project.name,
+              icon: Icons.account_tree_outlined,
+              detail: '按工作顺序添加阶段，已有记录会保留。',
+            ),
             const SizedBox(height: 12),
-            for (var index = 0; index < _names.length; index++)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Text('${index + 1}'),
-                title: Text(_names[index]),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      tooltip: '前移 ${_names[index]}',
-                      icon: const Icon(Icons.arrow_upward_rounded),
-                      onPressed: _saving || index == 0
-                          ? null
-                          : () => setState(() {
-                              final name = _names.removeAt(index);
-                              _names.insert(index - 1, name);
-                            }),
-                    ),
-                    IconButton(
-                      tooltip: '后移 ${_names[index]}',
-                      icon: const Icon(Icons.arrow_downward_rounded),
-                      onPressed: _saving || index == _names.length - 1
-                          ? null
-                          : () => setState(() {
-                              final name = _names.removeAt(index);
-                              _names.insert(index + 1, name);
-                            }),
-                    ),
-                  ],
-                ),
+            ProjectModeTransition(
+              child: Text(
+                '共 ${_names.length} 个阶段',
+                key: ValueKey(_names.length),
+                style: Theme.of(context).textTheme.titleSmall,
               ),
+            ),
+            const SizedBox(height: 12),
+            if (_names.isNotEmpty)
+              ReorderableListView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                buildDefaultDragHandles: false,
+                itemCount: _names.length,
+                onReorderItem: _move,
+                itemBuilder: (ctx, index) {
+                  final name = _names[index];
+                  final colors = Theme.of(ctx).colorScheme;
+                  return Container(
+                    key: ValueKey('stage-$name'),
+                    margin: const EdgeInsets.only(bottom: 8),
+                    decoration: BoxDecoration(
+                      color: colors.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(22),
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    child: Row(
+                      children: [
+                        ReorderableDragStartListener(
+                          index: index,
+                          enabled:
+                              !_saving && !MediaQuery.disableAnimationsOf(ctx),
+                          child: Tooltip(
+                            message: '拖动调整顺序',
+                            child: SizedBox.square(
+                              dimension: 48,
+                              child: Center(
+                                child: Icon(
+                                  Icons.drag_indicator_rounded,
+                                  color: colors.primary,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '第 ${index + 1} 阶段',
+                                style: Theme.of(ctx).textTheme.labelSmall
+                                    ?.copyWith(color: colors.onSurfaceVariant),
+                              ),
+                              Text(
+                                name,
+                                style: Theme.of(ctx).textTheme.titleSmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: '前移 $name',
+                          icon: const Icon(Icons.keyboard_arrow_up_rounded),
+                          onPressed: _saving || index == 0
+                              ? null
+                              : () => _move(index, index - 1),
+                        ),
+                        IconButton(
+                          tooltip: '后移 $name',
+                          icon: const Icon(Icons.keyboard_arrow_down_rounded),
+                          onPressed: _saving || index == _names.length - 1
+                              ? null
+                              : () => _move(index, index + 1),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            const SizedBox(height: 8),
             AppTextField(
               controller: _name,
               enabled: !_saving,
               labelText: '新增阶段',
+              onSubmitted: (_) => _append(),
               hintText: '例如：勘查、施工、验收',
             ),
             const SizedBox(height: 8),

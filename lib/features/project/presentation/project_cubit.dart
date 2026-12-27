@@ -198,6 +198,41 @@ final class ProjectCubit extends Cubit<ProjectState> {
     return null;
   }
 
+  Future<String?> updateDetails(
+    ProjectEntry original,
+    String name,
+    ProjectEntryStatus status,
+  ) async {
+    if (original.isLocalArchive || isClosed) return '本地保留的项目不可修改';
+    if (name.trim().isEmpty) return '请填写项目名称';
+    final latest = state.entries
+        .where((entry) => entry.id == original.id)
+        .firstOrNull;
+    if (latest != original) return '项目资料已变化，请重新打开';
+    if (name != original.name &&
+        state.entries.any(
+          (entry) =>
+              entry.id != original.id &&
+              entry.name.trim().toLowerCase() == name.trim().toLowerCase(),
+        )) {
+      return '已有同名项目，请换个名称';
+    }
+    final result = await _saveEntry(
+      ProjectEntry(
+        id: original.id,
+        syncId: original.syncId,
+        name: name.trim(),
+        status: status,
+        stageNames: original.stageNames,
+        localCoverPath: original.localCoverPath,
+        coverImagePath: original.coverImagePath,
+      ),
+    );
+    if (result.failureOrNull != null) return result.failureOrNull!.message;
+    await loadEntries(background: true);
+    return null;
+  }
+
   Future<AppFailure?> saveStatus(
     ProjectEntry entry,
     ProjectEntryStatus status,

@@ -79,7 +79,7 @@ class WorkLogRepository {
   Future<void> _saveLog(WorkLog log) async {
     log.date = dateOnlyLocal(log.date);
 
-    await _adoptExistingSameDayWorkIdentity(log);
+    await _checkDayAndResolveWorkIdentity(log);
 
     validateWorkLog(log);
     log.syncId = ensureSyncId(log.syncId);
@@ -117,19 +117,33 @@ class WorkLogRepository {
     }
   }
 
-  Future<void> _adoptExistingSameDayWorkIdentity(WorkLog log) async {
-    if (!_isNewRecordId(log.id) || log.type != LogType.work) return;
-
-    final sameDayLogs = await _localDataSource.getLogsForDay(log.date);
-    WorkLog? existingWork;
-    for (final existing in sameDayLogs) {
-      if (existing.type != LogType.work) continue;
-      if (existingWork == null ||
-          _isNewerStoredWorkLog(existing, existingWork)) {
-        existingWork = existing;
-      }
+  Future<void> _checkDayAndResolveWorkIdentity(WorkLog log) async {
+    final isNew = _isNewRecordId(log.id);
+    final day = await _localDataSource.getLogsForDay(log.date);
+    // An existing record can retain its historical day and status. A date
+    // change must satisfy the destination day's current state, even when the
+    // type was left untouched and the editor's snapshot has gone stale.
+    final original = isNew
+        ? null
+        : day.where((e) => e.id == log.id).firstOrNull;
+    if (original != null && original.type == log.type) return;
+    final others = day.where((e) => isNew || e.id != log.id).toList();
+    if (others.any((entry) => entry.type != log.type)) {
+      throw StateError('这一天已有其他状态，请先核对原记录');
     }
-    if (existingWork == null) return;
+    if (others.isEmpty || log.type != LogType.work) return;
+    bool linked(WorkLog item) =>
+        item.projectId != null ||
+        item.projectSyncId?.isNotEmpty == true ||
+        item.projectName?.trim().isNotEmpty == true;
+    if (others.length > 1) {
+      throw StateError('这一天有多条历史工作记录，请打开具体记录编辑');
+    }
+    final existingWork = others.single;
+    if (linked(log) || linked(existingWork)) {
+      throw StateError('这一天已有工作记录，请编辑原记录以保留项目归属');
+    }
+    if (!isNew) return;
 
     log
       ..id = existingWork.id
@@ -175,11 +189,3 @@ class WorkLogRepository {
 }
 
 bool _isNewRecordId(Id id) => id == Isar.autoIncrement || id == 0;
-
-bool _isNewerStoredWorkLog(WorkLog next, WorkLog current) {
-  final nextTime = next.updatedAt ?? next.createdAt ?? next.date;
-  final currentTime = current.updatedAt ?? current.createdAt ?? current.date;
-  final timeCompare = nextTime.compareTo(currentTime);
-  if (timeCompare != 0) return timeCompare > 0;
-  return next.id > current.id;
-}

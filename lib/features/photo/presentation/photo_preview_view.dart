@@ -1,3 +1,4 @@
+import 'package:life_log/common/theme/app_motion.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -59,7 +60,13 @@ class _PhotoPreviewViewState extends State<PhotoPreviewView> {
       appBar: AppBar(
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
-        title: Text('${_index + 1}/${widget.photos.length}'),
+        title: AnimatedSwitcher(
+          duration: AppMotion.duration(context, AppMotion.fast),
+          child: Text(
+            '${_index + 1}/${widget.photos.length}',
+            key: ValueKey(_index),
+          ),
+        ),
         actions: [
           IconButton(
             tooltip: '编辑备注',
@@ -86,9 +93,8 @@ class _PhotoPreviewViewState extends State<PhotoPreviewView> {
                 final item = _photoAt(index);
                 return Hero(
                   tag: 'photo-${item.id}',
-                  child: InteractiveViewer(
-                    minScale: 0.8,
-                    maxScale: 4,
+                  child: _ZoomablePhoto(
+                    key: ValueKey(item.id),
                     child: Center(
                       child: Image.file(
                         File(item.filePath),
@@ -407,4 +413,52 @@ class _PhotoDescriptionEditorSheetState
       if (mounted) setState(() => _saving = false);
     }
   }
+}
+
+class _ZoomablePhoto extends StatefulWidget {
+  const _ZoomablePhoto({super.key, required this.child});
+  final Widget child;
+  @override
+  State<_ZoomablePhoto> createState() => _ZoomablePhotoState();
+}
+
+class _ZoomablePhotoState extends State<_ZoomablePhoto>
+    with SingleTickerProviderStateMixin {
+  final transform = TransformationController();
+  late final animation = AnimationController(vsync: this)..addListener(_tick);
+  final tween = Matrix4Tween();
+  void _tick() => transform.value = tween.transform(
+    AppMotion.standard.transform(animation.value),
+  );
+
+  void _toggle(TapDownDetails tap) {
+    final p = tap.localPosition;
+    tween.begin = transform.value.clone();
+    tween.end = transform.value.getMaxScaleOnAxis() > 1.01
+        ? Matrix4.identity()
+        : (Matrix4.identity()
+            ..translateByDouble(-p.dx, -p.dy, 0, 1)
+            ..scaleByDouble(2, 2, 1, 1));
+    animation.duration = AppMotion.duration(context, AppMotion.normal);
+    animation.forward(from: 0);
+  }
+
+  @override
+  void dispose() {
+    animation.dispose();
+    transform.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+    onDoubleTapDown: _toggle,
+    onDoubleTap: () {},
+    child: InteractiveViewer(
+      transformationController: transform,
+      onInteractionStart: (_) => animation.stop(),
+      maxScale: 4,
+      child: widget.child,
+    ),
+  );
 }

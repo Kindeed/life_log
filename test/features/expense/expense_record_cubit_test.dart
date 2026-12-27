@@ -139,9 +139,13 @@ void main() {
     });
 
     test('routes project expense display through domain entries', () {
-      final photoView = File(
-        'lib/features/photo/presentation/photo_view.dart',
-      ).readAsStringSync();
+      final photoView =
+          File(
+            'lib/features/photo/presentation/photo_view.dart',
+          ).readAsStringSync() +
+          File(
+            'lib/features/photo/presentation/project_directory.dart',
+          ).readAsStringSync();
       final projectGallery = File(
         'lib/features/photo/presentation/project_gallery_view.dart',
       ).readAsStringSync();

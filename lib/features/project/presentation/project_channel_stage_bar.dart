@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:life_log/common/theme/app_motion.dart';
 import 'package:life_log/common/theme/app_radius.dart';
 import 'package:life_log/common/theme/app_spacing.dart';
 import 'package:life_log/common/widgets/app_press_feedback.dart';
@@ -31,7 +32,9 @@ class ProjectChannelStageBar extends StatelessWidget {
     final labelStyle = theme.textTheme.labelLarge?.copyWith(
       color: onSelect == null
           ? theme.disabledColor
-          : theme.colorScheme.onSurface,
+          : selected == null
+          ? theme.colorScheme.onSurface
+          : theme.colorScheme.onPrimaryContainer,
       fontWeight: FontWeight.w500,
     );
     final countLabel = '$recordCount 条记录';
@@ -58,9 +61,14 @@ class ProjectChannelStageBar extends StatelessWidget {
                   vertical: AppSpacing.sm,
                 ),
                 alignment: Alignment.centerLeft,
-                foregroundColor: theme.colorScheme.onSurface,
+                foregroundColor: selected == null
+                    ? theme.colorScheme.onSurface
+                    : theme.colorScheme.onPrimaryContainer,
+                backgroundColor: selected == null
+                    ? theme.colorScheme.surfaceContainerLow
+                    : theme.colorScheme.primaryContainer,
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(AppRadius.xs),
+                  borderRadius: BorderRadius.circular(AppRadius.md),
                 ),
               ),
               child: Row(
@@ -96,13 +104,21 @@ class ProjectChannelStageBar extends StatelessWidget {
           final countWidth = _textWidth(context, countLabel, countStyle);
           final stacked =
               stageWidth + AppSpacing.sm + countWidth > constraints.maxWidth;
-          final count = Text(
-            countLabel,
-            semanticsLabel: '当前范围共 $recordCount 条记录',
-            textAlign: stacked ? TextAlign.left : TextAlign.right,
-            maxLines: stacked ? 2 : 1,
-            overflow: TextOverflow.ellipsis,
-            style: countStyle,
+          final count = AnimatedSwitcher(
+            layoutBuilder: (current, previous) => Stack(
+              alignment: stacked ? Alignment.centerLeft : Alignment.centerRight,
+              children: [...previous, ?current],
+            ),
+            duration: AppMotion.duration(context, AppMotion.fast),
+            child: Text(
+              countLabel,
+              key: ValueKey(recordCount),
+              semanticsLabel: '当前范围共 $recordCount 条记录',
+              textAlign: stacked ? TextAlign.left : TextAlign.right,
+              maxLines: stacked ? 2 : 1,
+              overflow: TextOverflow.ellipsis,
+              style: countStyle,
+            ),
           );
           if (stacked) {
             return Column(

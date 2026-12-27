@@ -130,7 +130,8 @@ void main() {
       ).readAsStringSync();
 
       expect(subscription, contains('PopupMenuButton<SubscriptionSortMode>'));
-      expect(project, contains('columns: 3'));
+      expect(project, contains('_Menu<DirectoryOrder>'));
+      expect(project, contains('_Menu<DirectoryScope>'));
     },
   );
 }

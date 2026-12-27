@@ -21,6 +21,20 @@ final class GetItExpenseRecordProjectLinker
     implements ExpenseRecordProjectLinker {
   const GetItExpenseRecordProjectLinker();
 
+  Future<ExpenseRecordLinkedProject> resolve(
+    String name,
+    int? id,
+    String? syncId,
+  ) async {
+    final project = await serviceLocator<ProjectRepository>()
+        .resolveLedgerProject(name, id, syncId);
+    return ExpenseRecordLinkedProject(
+      id: project.id,
+      name: project.name,
+      syncId: project.syncId,
+    );
+  }
+
   @override
   Future<ExpenseRecordLinkedProject> ensureSyncableProject(String name) async {
     final project = await serviceLocator<ProjectRepository>()

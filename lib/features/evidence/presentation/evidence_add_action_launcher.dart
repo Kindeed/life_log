@@ -15,6 +15,8 @@ import 'package:life_log/features/evidence/presentation/evidence_lost_data_recov
 void showEvidenceAddActions(
   BuildContext context, {
   String? initialProject,
+  int? initialProjectId,
+  String? initialProjectSyncId,
   String? initialProjectStageName,
   String? title,
   String galleryTitle = '从相册导入',
@@ -48,87 +50,97 @@ void showEvidenceAddActions(
               top: BorderSide(color: theme.colorScheme.outlineVariant),
             ),
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: semantic.border.withValues(alpha: 0.9),
-                    borderRadius: BorderRadius.circular(2),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: semantic.border.withValues(alpha: 0.9),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(height: AppSpacing.lg),
-              Text(
-                sheetTitle,
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
+                const SizedBox(height: AppSpacing.lg),
+                Text(
+                  sheetTitle,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
-              ),
-              const SizedBox(height: AppSpacing.sm),
-              _EvidenceActionTile(
-                icon: Icons.camera_alt_rounded,
-                title: '拍摄凭证',
-                onTap: () {
-                  Navigator.of(sheetContext).pop();
-                  unawaited(
-                    _captureEvidence(
-                      context,
-                      initialProject: initialProject,
-                      initialProjectStageName: initialProjectStageName,
-                    ),
-                  );
-                },
-              ),
-              _EvidenceActionTile(
-                icon: Icons.photo_library_rounded,
-                title: galleryTitle,
-                onTap: () {
-                  Navigator.of(sheetContext).pop();
-                  unawaited(
-                    _importEvidenceImage(
-                      context,
-                      initialProject: initialProject,
-                      initialProjectStageName: initialProjectStageName,
-                    ),
-                  );
-                },
-              ),
-              _EvidenceActionTile(
-                icon: Icons.upload_file_rounded,
-                title: '导入文件',
-                subtitle: fileSubtitle,
-                onTap: () {
-                  Navigator.of(sheetContext).pop();
-                  unawaited(
-                    _importEvidenceFile(
-                      context,
-                      initialProject: initialProject,
-                      initialProjectStageName: initialProjectStageName,
-                    ),
-                  );
-                },
-              ),
-              _EvidenceActionTile(
-                icon: Icons.edit_note_rounded,
-                title: '手动记录',
-                subtitle: manualSubtitle,
-                onTap: () {
-                  Navigator.of(sheetContext).pop();
-                  unawaited(
-                    showEvidenceEditorSheet(
-                      context,
-                      initialProject: initialProject,
-                      initialProjectStageName: initialProjectStageName,
-                    ),
-                  );
-                },
-              ),
-            ],
+                const SizedBox(height: AppSpacing.sm),
+                _EvidenceActionTile(
+                  icon: Icons.camera_alt_rounded,
+                  title: '拍摄凭证',
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    unawaited(
+                      _captureEvidence(
+                        context,
+                        initialProject: initialProject,
+                        initialProjectId: initialProjectId,
+                        initialProjectSyncId: initialProjectSyncId,
+                        initialProjectStageName: initialProjectStageName,
+                      ),
+                    );
+                  },
+                ),
+                _EvidenceActionTile(
+                  icon: Icons.photo_library_rounded,
+                  title: galleryTitle,
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    unawaited(
+                      _importEvidenceImage(
+                        context,
+                        initialProject: initialProject,
+                        initialProjectId: initialProjectId,
+                        initialProjectSyncId: initialProjectSyncId,
+                        initialProjectStageName: initialProjectStageName,
+                      ),
+                    );
+                  },
+                ),
+                _EvidenceActionTile(
+                  icon: Icons.upload_file_rounded,
+                  title: '导入文件',
+                  subtitle: fileSubtitle,
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    unawaited(
+                      _importEvidenceFile(
+                        context,
+                        initialProject: initialProject,
+                        initialProjectId: initialProjectId,
+                        initialProjectSyncId: initialProjectSyncId,
+                        initialProjectStageName: initialProjectStageName,
+                      ),
+                    );
+                  },
+                ),
+                _EvidenceActionTile(
+                  icon: Icons.edit_note_rounded,
+                  title: '手动记录',
+                  subtitle: manualSubtitle,
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    unawaited(
+                      showEvidenceEditorSheet(
+                        context,
+                        initialProject: initialProject,
+                        initialProjectId: initialProjectId,
+                        initialProjectSyncId: initialProjectSyncId,
+                        initialProjectStageName: initialProjectStageName,
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
           ),
         ),
       );
@@ -139,6 +151,8 @@ void showEvidenceAddActions(
 Future<void> _captureEvidence(
   BuildContext context, {
   String? initialProject,
+  int? initialProjectId,
+  String? initialProjectSyncId,
   String? initialProjectStageName,
 }) async {
   final pendingPickerStore = EvidencePendingPickerStore();
@@ -157,6 +171,8 @@ Future<void> _captureEvidence(
     await showEvidenceEditorSheet(
       context,
       initialProject: initialProject,
+      initialProjectId: initialProjectId,
+      initialProjectSyncId: initialProjectSyncId,
       initialProjectStageName: initialProjectStageName,
       sourcePath: image.path,
     );
@@ -171,6 +187,8 @@ Future<void> _captureEvidence(
 Future<void> _importEvidenceImage(
   BuildContext context, {
   String? initialProject,
+  int? initialProjectId,
+  String? initialProjectSyncId,
   String? initialProjectStageName,
 }) async {
   final pendingPickerStore = EvidencePendingPickerStore();
@@ -189,6 +207,8 @@ Future<void> _importEvidenceImage(
     await showEvidenceEditorSheet(
       context,
       initialProject: initialProject,
+      initialProjectId: initialProjectId,
+      initialProjectSyncId: initialProjectSyncId,
       initialProjectStageName: initialProjectStageName,
       sourcePath: image.path,
     );
@@ -203,6 +223,8 @@ Future<void> _importEvidenceImage(
 Future<void> _importEvidenceFile(
   BuildContext context, {
   String? initialProject,
+  int? initialProjectId,
+  String? initialProjectSyncId,
   String? initialProjectStageName,
 }) async {
   try {
@@ -217,6 +239,8 @@ Future<void> _importEvidenceFile(
     await showEvidenceEditorSheet(
       context,
       initialProject: initialProject,
+      initialProjectId: initialProjectId,
+      initialProjectSyncId: initialProjectSyncId,
       initialProjectStageName: initialProjectStageName,
       sourcePath: path,
       sourceExtension: file?.extension,

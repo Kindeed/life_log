@@ -231,6 +231,7 @@ void main() {
           _phone(tester, 320);
           final boundary = GlobalKey();
           final item = ExpenseEvidence()
+            ..localFilePath = 'assets/icon/app_icon.png'
             ..projectName = '项目与报销'
             ..evidenceDate = DateTime(2026, 10, 11)
             ..note = List.filled(8, '用于测试长内容滚动及反馈定位。').join();
@@ -263,6 +264,8 @@ void main() {
             250,
             scrollable: scrollable,
           );
+          // Attachment became unavailable after rendering the action.
+          item.localFilePath = null;
           await tester.tap(find.text('导出'));
           await tester.pumpAndSettle();
           expect(find.byType(EvidenceDetailSheet), findsOneWidget);

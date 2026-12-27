@@ -17,3 +17,8 @@ abstract interface class ProjectNoteRepositoryPort {
 final class ProjectNoteContextChanged extends StateError {
   ProjectNoteContextChanged() : super('账号或数据库已变化，请重新打开项目');
 }
+
+/// One account-scoped read for the directory, never one query per card.
+abstract interface class ProjectNoteDirectoryPort {
+  Future<List<ProjectNoteEntry>> readDirectoryNotes();
+}

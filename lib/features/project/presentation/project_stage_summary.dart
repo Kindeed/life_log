@@ -12,6 +12,7 @@ class ProjectStageSummary {
   int evidence = 0;
   int trips = 0;
   int notes = 0;
+  ProjectNoteEntry? latestNote;
   final Map<String, double> totals = {};
   ProjectStageSummary(this.name);
 }
@@ -59,7 +60,17 @@ List<ProjectStageSummary> projectStageSummaries({
     group(entry.projectStageName).trips++;
   }
   for (final entry in notes) {
-    group(entry.projectStageName).notes++;
+    final stage = group(entry.projectStageName);
+    stage.notes++;
+    final previous = stage.latestNote;
+    if (previous == null ||
+        entry.date.isAfter(previous.date) ||
+        (entry.date.isAtSameMomentAs(previous.date) &&
+            (entry.createdAt.isAfter(previous.createdAt) ||
+                (entry.createdAt.isAtSameMomentAs(previous.createdAt) &&
+                    entry.id > previous.id)))) {
+      stage.latestNote = entry;
+    }
   }
   for (final stage in amounts.entries) {
     for (final currency in stage.value.entries) {

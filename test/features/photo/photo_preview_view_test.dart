@@ -74,6 +74,26 @@ void main() {
     await directory.delete();
   });
 
+  testWidgets('double tap zooms the active photo and returns to fit', (
+    tester,
+  ) async {
+    await _open(tester, [_photo(1), _photo(2)]);
+    final viewer = find.byType(InteractiveViewer).first;
+    final controller = tester
+        .widget<InteractiveViewer>(viewer)
+        .transformationController!;
+    for (final scale in [2.0, 1.0]) {
+      await tester.tap(viewer);
+      await tester.pump(const Duration(milliseconds: 70));
+      await tester.tap(viewer);
+      await tester.pumpAndSettle();
+      expect(controller.value.getMaxScaleOnAxis(), closeTo(scale, .001));
+      await tester.pump(const Duration(milliseconds: 350));
+    }
+    await tester.drag(find.byType(PageView), const Offset(-350, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('2/2'), findsOneWidget);
+  });
   for (final dark in [false, true]) {
     for (final spec in [(390.0, 1.0), (320.0, 2.0)]) {
       testWidgets(
@@ -103,6 +123,7 @@ void main() {
             panel.height,
             lessThanOrEqualTo(imageArea.height * 0.3 + 0.01),
           );
+          if (dark && spec.$1 == 390) await _capture(tester, 'preview.png');
           if (dark && spec.$1 == 320) {
             await _capture(tester, 'photo-preview-320-2x.png');
           }
@@ -542,6 +563,14 @@ Future<void> _open(
       ),
     ),
   );
+  if (_reviewDirectory.isNotEmpty && File(photos.first.filePath).existsSync()) {
+    final provider = FileImage(File(photos.first.filePath));
+    final context = tester.element(find.text('打开照片'));
+    await tester.runAsync(() async {
+      await provider.evict();
+      await precacheImage(provider, context);
+    });
+  }
   await tester.tap(find.text('打开照片'));
   await tester.pumpAndSettle();
   await tester.runAsync(() async {
@@ -552,7 +581,7 @@ Future<void> _open(
 
 Future<void> _capture(WidgetTester tester, String name) async {
   if (_reviewDirectory.isEmpty) return;
-  for (var attempt = 0; attempt < 30; attempt++) {
+  for (var attempt = 0; attempt < 100; attempt++) {
     if (tester
         .widgetList<RawImage>(find.byType(RawImage))
         .any((image) => image.image != null)) {
@@ -601,7 +630,11 @@ PhotoEntry _photo(
   ownerUserId: ownerUserId,
   createdAt: createdAt ?? DateTime(2026, 10, 11, 9),
   fileName: 'app_icon.png',
-  filePath: filePath ?? File('assets/icon/app_icon.png').absolute.path,
+  filePath:
+      filePath ??
+      (const String.fromEnvironment('UI_REVIEW_PHOTO').isEmpty
+          ? File('assets/icon/app_icon.png').absolute.path
+          : const String.fromEnvironment('UI_REVIEW_PHOTO')),
   description: description,
   deviceName: '现场相机',
   projectName: projectName,

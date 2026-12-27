@@ -41,9 +41,14 @@ class EvidenceRepository {
   }) async {
     validateExpenseEvidence(evidence);
     evidence.syncId = ensureSyncId(evidence.syncId);
-    final project = await _projectLinker.ensureSyncableProject(
-      evidence.projectName.trim(),
-    );
+    final linker = _projectLinker;
+    final project = linker is GetItEvidenceProjectLinker
+        ? await linker.resolve(
+            evidence.projectName.trim(),
+            evidence.projectId,
+            evidence.projectSyncId,
+          )
+        : await linker.ensureSyncableProject(evidence.projectName.trim());
     evidence.projectId = project.id;
     evidence.projectName = project.name;
     evidence.projectSyncId = project.syncId;

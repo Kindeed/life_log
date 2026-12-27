@@ -32,11 +32,50 @@ class EvidenceAttachmentPreview extends StatelessWidget {
         child: path == null || !File(path).existsSync()
             ? _placeholder(theme, Icons.receipt_long_rounded, '未找到本机文件')
             : isEvidenceImagePath(path)
-            ? Image.file(
-                File(path),
-                fit: BoxFit.cover,
-                errorBuilder: (_, _, _) =>
-                    _placeholder(theme, Icons.broken_image_rounded, '无法显示图片'),
+            ? GestureDetector(
+                onTap: () => showDialog<void>(
+                  context: context,
+                  useSafeArea: false,
+                  builder: (ctx) => Dialog.fullscreen(
+                    backgroundColor: Colors.black,
+                    child: SafeArea(
+                      child: Stack(
+                        children: [
+                          Positioned.fill(
+                            child: InteractiveViewer(
+                              maxScale: 5,
+                              child: Image.file(
+                                File(path),
+                                fit: BoxFit.contain,
+                                errorBuilder: (_, _, _) => const Center(
+                                  child: Text(
+                                    '无法预览附件',
+                                    style: TextStyle(color: Colors.white),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            top: 8,
+                            right: 8,
+                            child: IconButton.filledTonal(
+                              tooltip: '关闭预览',
+                              icon: const Icon(Icons.close_rounded),
+                              onPressed: () => Navigator.of(ctx).pop(),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                child: Image.file(
+                  File(path),
+                  fit: BoxFit.contain,
+                  errorBuilder: (_, _, _) =>
+                      _placeholder(theme, Icons.broken_image_rounded, '无法显示图片'),
+                ),
               )
             : isEvidencePdfPath(path) && width == null
             ? _PdfAttachmentPreview(path: path)

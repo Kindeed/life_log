@@ -19,6 +19,7 @@ enum WorkLogEditorStatus {
 final class WorkLogEditorState extends Equatable {
   final WorkLogEditorStatus status;
   final DateTime selectedDate;
+  final List<WorkLogEntry> dayEntries;
   final WorkLogEntry? existingEntry;
   final bool existingAlreadyDirty;
   final WorkLogEntryType type;
@@ -39,6 +40,7 @@ final class WorkLogEditorState extends Equatable {
   const WorkLogEditorState({
     required this.status,
     required this.selectedDate,
+    required this.dayEntries,
     required this.existingEntry,
     required this.existingAlreadyDirty,
     required this.type,
@@ -64,12 +66,13 @@ final class WorkLogEditorState extends Equatable {
     ProjectEntry? initialProject,
     String? initialProjectStageName,
     bool existingAlreadyDirty = false,
+    List<WorkLogEntry> dayEntries = const <WorkLogEntry>[],
   }) {
     final entry = existingEntry;
     final type = entry?.type ?? initialType ?? WorkLogEntryType.work;
-    final project = entry == null && type == WorkLogEntryType.businessTrip
-        ? initialProject
-        : null;
+    final canLink =
+        type == WorkLogEntryType.work || type == WorkLogEntryType.businessTrip;
+    final project = entry == null && canLink ? initialProject : null;
     var leaveType = '年假';
     var customLeave = '';
 
@@ -89,6 +92,7 @@ final class WorkLogEditorState extends Equatable {
     return WorkLogEditorState(
       status: WorkLogEditorStatus.editing,
       selectedDate: dateOnlyLocal(entry?.date ?? selectedDate),
+      dayEntries: List<WorkLogEntry>.unmodifiable(dayEntries),
       existingEntry: entry,
       existingAlreadyDirty: existingAlreadyDirty,
       type: type,
@@ -108,17 +112,15 @@ final class WorkLogEditorState extends Equatable {
       isReimbursed: entry?.type == WorkLogEntryType.businessTrip
           ? entry?.isReimbursed ?? false
           : false,
-      projectId: entry?.type == WorkLogEntryType.businessTrip
-          ? entry?.projectId
-          : project?.id,
-      projectSyncId: entry?.type == WorkLogEntryType.businessTrip
-          ? entry?.projectSyncId
+      projectId: entry != null && canLink ? entry.projectId : project?.id,
+      projectSyncId: entry != null && canLink
+          ? entry.projectSyncId
           : project?.syncId,
-      projectName: entry?.type == WorkLogEntryType.businessTrip
-          ? entry?.projectName ?? ''
+      projectName: entry != null && canLink
+          ? entry.projectName ?? ''
           : project?.name.trim() ?? '',
-      projectStageName: entry?.type == WorkLogEntryType.businessTrip
-          ? entry?.projectStageName ?? ''
+      projectStageName: entry != null && canLink
+          ? entry.projectStageName ?? ''
           : project != null
           ? initialProjectStageName?.trim() ?? ''
           : '',
@@ -129,6 +131,8 @@ final class WorkLogEditorState extends Equatable {
 
   WorkLogEditorState copyWith({
     WorkLogEditorStatus? status,
+    DateTime? selectedDate,
+    List<WorkLogEntry>? dayEntries,
     WorkLogEntryType? type,
     double? overtimeHours,
     String? note,
@@ -148,7 +152,12 @@ final class WorkLogEditorState extends Equatable {
   }) {
     return WorkLogEditorState(
       status: status ?? this.status,
-      selectedDate: selectedDate,
+      selectedDate: selectedDate == null
+          ? this.selectedDate
+          : dateOnlyLocal(selectedDate),
+      dayEntries: dayEntries == null
+          ? this.dayEntries
+          : List<WorkLogEntry>.unmodifiable(dayEntries),
       existingEntry: existingEntry,
       existingAlreadyDirty: existingAlreadyDirty,
       type: type ?? this.type,
@@ -174,6 +183,7 @@ final class WorkLogEditorState extends Equatable {
   List<Object?> get props => [
     status,
     selectedDate,
+    dayEntries,
     existingEntry,
     existingAlreadyDirty,
     type,
@@ -191,6 +201,41 @@ final class WorkLogEditorState extends Equatable {
     customLeave,
     failure,
   ];
+
+  List<WorkLogEntry> get otherSameDayEntries {
+    final existingId = existingEntry?.id;
+    return dayEntries
+        .where((entry) {
+          if (dateOnlyLocal(entry.date) != selectedDate) return false;
+          if (existingEntry != null && entry.id == existingId) return false;
+          return true;
+        })
+        .toList(growable: false);
+  }
+
+  List<WorkLogEntryType> get conflictingTypes {
+    return otherSameDayEntries
+        .map((entry) => entry.type)
+        .where((entryType) => entryType != type)
+        .toSet()
+        .toList(growable: false);
+  }
+
+  bool get hasStatusConflict {
+    if (conflictingTypes.isEmpty) return false;
+    final original = existingEntry;
+    return original == null ||
+        dateOnlyLocal(original.date) != selectedDate ||
+        type != original.type;
+  }
+
+  bool get hasLegacyMultipleStatuses {
+    final original = existingEntry;
+    return original != null &&
+        dateOnlyLocal(original.date) == selectedDate &&
+        type == original.type &&
+        otherSameDayEntries.any((entry) => entry.type != type);
+  }
 }
 
 final class WorkLogEditorCubit extends Cubit<WorkLogEditorState> {
@@ -213,6 +258,7 @@ final class WorkLogEditorCubit extends Cubit<WorkLogEditorState> {
     ProjectEntry? initialProject,
     String? initialProjectStageName,
     bool existingAlreadyDirty = false,
+    List<WorkLogEntry> dayEntries = const <WorkLogEntry>[],
   }) : _saveEntry = saveEntry,
        _deleteEntry = deleteEntry,
        super(
@@ -223,16 +269,16 @@ final class WorkLogEditorCubit extends Cubit<WorkLogEditorState> {
            initialProject: initialProject,
            initialProjectStageName: initialProjectStageName,
            existingAlreadyDirty: existingAlreadyDirty,
+           dayEntries: dayEntries,
          ),
        );
 
+  void changeDate(DateTime selectedDate, {List<WorkLogEntry>? dayEntries}) {
+    emit(_editingState(selectedDate: selectedDate, dayEntries: dayEntries));
+  }
+
   void changeType(WorkLogEntryType type) {
-    emit(
-      _editingState(
-        type: type,
-        clearProject: type != WorkLogEntryType.businessTrip,
-      ),
-    );
+    emit(_editingState(type: type, clearProject: type != state.type));
   }
 
   void changeNote(String note) {
@@ -290,6 +336,43 @@ final class WorkLogEditorCubit extends Cubit<WorkLogEditorState> {
   Future<void> submit() async {
     if (_locked) return;
 
+    if (state.type == WorkLogEntryType.work &&
+        state.otherSameDayEntries.any(
+          (entry) =>
+              entry.type == WorkLogEntryType.work &&
+              (entry.projectId != null ||
+                  entry.projectSyncId?.isNotEmpty == true ||
+                  state.projectSyncId?.isNotEmpty == true ||
+                  entry.projectName?.isNotEmpty == true ||
+                  state.projectId != null ||
+                  state.projectName.isNotEmpty),
+        ) &&
+        (state.existingEntry == null ||
+            dateOnlyLocal(state.existingEntry!.date) != state.selectedDate)) {
+      emit(
+        state.copyWith(
+          status: WorkLogEditorStatus.failure,
+          failure: const AppFailure(
+            code: 'work-log/editor/project-conflict',
+            message: '当天已有工作记录，请从工时页编辑原记录，避免覆盖项目归属。',
+          ),
+        ),
+      );
+      return;
+    }
+    if (state.hasStatusConflict) {
+      emit(
+        state.copyWith(
+          status: WorkLogEditorStatus.failure,
+          failure: AppFailure(
+            code: 'work-log/editor/status-conflict',
+            message: _statusConflictMessage(),
+          ),
+        ),
+      );
+      return;
+    }
+
     final entry = _entryFromState();
     if (entry == null) return;
 
@@ -340,6 +423,8 @@ final class WorkLogEditorCubit extends Cubit<WorkLogEditorState> {
   }
 
   WorkLogEditorState _editingState({
+    DateTime? selectedDate,
+    List<WorkLogEntry>? dayEntries,
     WorkLogEntryType? type,
     double? overtimeHours,
     String? note,
@@ -358,6 +443,8 @@ final class WorkLogEditorCubit extends Cubit<WorkLogEditorState> {
     if (_locked) return state;
     return state.copyWith(
       status: WorkLogEditorStatus.editing,
+      selectedDate: selectedDate,
+      dayEntries: dayEntries,
       type: type,
       overtimeHours: overtimeHours,
       note: note,
@@ -374,6 +461,14 @@ final class WorkLogEditorCubit extends Cubit<WorkLogEditorState> {
       customLeave: customLeave,
       clearFailure: true,
     );
+  }
+
+  String _statusConflictMessage() {
+    final labels = state.conflictingTypes.map((type) => type.label).join('、');
+    if (state.existingEntry == null) {
+      return '这一天已有$labels记录，每天只能保留一种状态。请改选相同类型，或先编辑当天已有记录。';
+    }
+    return '这一天已有$labels记录，不能再改为${state.type.label}。请保留原状态，或先编辑当天其他记录。';
   }
 
   WorkLogEntry? _entryFromState() {
@@ -404,6 +499,10 @@ final class WorkLogEditorCubit extends Cubit<WorkLogEditorState> {
         date: state.selectedDate,
         type: state.type,
         overtimeHours: state.overtimeHours,
+        projectId: state.projectId,
+        projectSyncId: _emptyToNull(state.projectSyncId ?? ''),
+        projectName: _emptyToNull(state.projectName),
+        projectStageName: _emptyToNull(state.projectStageName),
         note: state.note,
         createdAt: state.existingEntry?.createdAt,
         updatedAt: state.existingEntry?.updatedAt,
@@ -485,4 +584,13 @@ String _formatNumber(double? value) {
 String? _emptyToNull(String value) {
   final trimmed = value.trim();
   return trimmed.isEmpty ? null : trimmed;
+}
+
+extension WorkLogEntryTypePresentation on WorkLogEntryType {
+  String get label => switch (this) {
+    WorkLogEntryType.work => '工作',
+    WorkLogEntryType.businessTrip => '出差',
+    WorkLogEntryType.leave => '请假',
+    WorkLogEntryType.rest => '休息',
+  };
 }

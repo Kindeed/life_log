@@ -95,8 +95,9 @@ class ProjectChannelComposer extends StatelessWidget {
                       minHeight: 48,
                     ),
                     style: IconButton.styleFrom(
-                      foregroundColor: theme.colorScheme.onSurfaceVariant,
-                      shape: shape,
+                      backgroundColor: theme.colorScheme.primary,
+                      foregroundColor: theme.colorScheme.onPrimary,
+                      shape: const CircleBorder(),
                     ),
                     icon: const Icon(Icons.add_rounded, size: 24),
                   ),

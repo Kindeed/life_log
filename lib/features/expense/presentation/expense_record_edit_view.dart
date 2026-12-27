@@ -1,3 +1,5 @@
+import 'package:life_log/common/widgets/app_unsaved_changes_guard.dart';
+import 'package:life_log/features/project/presentation/project_entry_panel.dart';
 import 'package:life_log/common/widgets/app_amount_field.dart';
 import 'package:life_log/common/theme/app_radius.dart';
 import 'package:life_log/features/project/presentation/project_stage_field.dart';
@@ -30,6 +32,8 @@ class ExpenseRecordEditView extends StatefulWidget {
   final bool existingAlreadyDirty;
   final DateTime? initialDate;
   final String? initialProjectName;
+  final int? initialProjectId;
+  final String? initialProjectSyncId;
   final String? initialProjectStageName;
   final Future<void> Function()? onSavedOrDeleted;
 
@@ -39,6 +43,8 @@ class ExpenseRecordEditView extends StatefulWidget {
     this.existingAlreadyDirty = false,
     this.initialDate,
     this.initialProjectName,
+    this.initialProjectId,
+    this.initialProjectSyncId,
     this.initialProjectStageName,
     this.onSavedOrDeleted,
   });
@@ -48,6 +54,7 @@ class ExpenseRecordEditView extends StatefulWidget {
 }
 
 class _ExpenseRecordEditViewState extends State<ExpenseRecordEditView> {
+  late final ExpenseRecordEditorState _initialDraft;
   late final ExpenseRecordEditorCubit _editorCubit;
   final _amountController = TextEditingController();
   final _merchantController = TextEditingController();
@@ -69,7 +76,12 @@ class _ExpenseRecordEditViewState extends State<ExpenseRecordEditView> {
       initialProjectStageName: widget.initialProjectStageName,
     );
 
-    final editorState = _editorCubit.state;
+    _editorCubit.bindProject(
+      _editorCubit.state.projectName,
+      widget.initialProjectId,
+      widget.initialProjectSyncId,
+    );
+    final editorState = _initialDraft = _editorCubit.state;
     _amountController.text = editorState.amountText;
     _merchantController.text = editorState.merchant;
     _projectController.text = editorState.projectName;
@@ -102,12 +114,32 @@ class _ExpenseRecordEditViewState extends State<ExpenseRecordEditView> {
         child: BlocBuilder<ExpenseRecordEditorCubit, ExpenseRecordEditorState>(
           builder: (context, editorState) {
             return _ExpenseRecordEditorScaffold(
+              hasChanges:
+                  editorState.selectedDate != _initialDraft.selectedDate ||
+                  editorState.amountText != _initialDraft.amountText ||
+                  editorState.currency != _initialDraft.currency ||
+                  editorState.category != _initialDraft.category ||
+                  editorState.merchant != _initialDraft.merchant ||
+                  editorState.projectName != _initialDraft.projectName ||
+                  editorState.projectStageName !=
+                      _initialDraft.projectStageName ||
+                  editorState.tripWorkLogId != _initialDraft.tripWorkLogId ||
+                  editorState.tripWorkLogSyncId !=
+                      _initialDraft.tripWorkLogSyncId ||
+                  editorState.note != _initialDraft.note,
               editorState: editorState,
               amountController: _amountController,
               merchantController: _merchantController,
               projectController: _projectController,
               noteController: _noteController,
               tripEntriesFuture: _tripEntriesFuture,
+              projectId:
+                  editorState.projectName.trim() ==
+                      (widget.existingEntry?.projectName ??
+                              widget.initialProjectName)
+                          ?.trim()
+                  ? widget.existingEntry?.projectId ?? widget.initialProjectId
+                  : null,
               projectEntriesFuture: _projectEntriesFuture,
               onProjectChanged: _handleProjectChanged,
               onPickDate: _pickDate,
@@ -133,8 +165,16 @@ class _ExpenseRecordEditViewState extends State<ExpenseRecordEditView> {
   }
 
   Future<List<WorkLogEntry>> _loadTripsForProject(String projectName) async {
+    final existing = widget.existingEntry;
+    final same =
+        projectName.trim() ==
+        (existing?.projectName ?? widget.initialProjectName)?.trim();
     final result = await serviceLocator<LoadProjectWorkLogTrips>().call(
       projectName,
+      projectId: same ? existing?.projectId ?? widget.initialProjectId : null,
+      projectSyncId: same
+          ? existing?.projectSyncId ?? widget.initialProjectSyncId
+          : null,
       includeUnlinked: true,
     );
     return result.valueOrNull ?? const <WorkLogEntry>[];
@@ -234,12 +274,14 @@ class _ExpenseRecordEditViewState extends State<ExpenseRecordEditView> {
 }
 
 class _ExpenseRecordEditorScaffold extends StatelessWidget {
+  final bool hasChanges;
   final ExpenseRecordEditorState editorState;
   final TextEditingController amountController;
   final TextEditingController merchantController;
   final TextEditingController projectController;
   final TextEditingController noteController;
   final Future<List<WorkLogEntry>> tripEntriesFuture;
+  final int? projectId;
   final Future<List<ProjectEntry>> projectEntriesFuture;
   final ValueChanged<String> onProjectChanged;
   final Future<void> Function() onPickDate;
@@ -247,12 +289,14 @@ class _ExpenseRecordEditorScaffold extends StatelessWidget {
   final Future<void> Function() onDelete;
 
   const _ExpenseRecordEditorScaffold({
+    required this.hasChanges,
     required this.editorState,
     required this.amountController,
     required this.merchantController,
     required this.projectController,
     required this.noteController,
     required this.tripEntriesFuture,
+    required this.projectId,
     required this.projectEntriesFuture,
     required this.onProjectChanged,
     required this.onPickDate,
@@ -268,8 +312,9 @@ class _ExpenseRecordEditorScaffold extends StatelessWidget {
         editorState.status == ExpenseRecordEditorStatus.submitting ||
         editorState.status == ExpenseRecordEditorStatus.deleting;
 
-    return PopScope(
-      canPop: !isBusy,
+    return AppUnsavedChangesGuard(
+      hasChanges: hasChanges,
+      busy: isBusy,
       child: Scaffold(
         appBar: AppBar(
           title: Text(editorState.existingEntry == null ? '添加项目支出' : '编辑项目支出'),
@@ -288,6 +333,18 @@ class _ExpenseRecordEditorScaffold extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        ProjectModeTransition(
+                          child: ProjectContextBar(
+                            key: ValueKey(editorState.category),
+                            icon: _categoryIcon(editorState.category),
+                            label: editorState.projectName.trim().isEmpty
+                                ? '未关联项目'
+                                : '${editorState.projectName}${projectId == null ? '' : ' · #$projectId'}',
+                            detail:
+                                '${editorState.category.label} · ${editorState.projectStageName.isEmpty ? '未分阶段' : editorState.projectStageName}',
+                          ),
+                        ),
+                        const SizedBox(height: 16),
                         AppAmountField(
                           controller: amountController,
                           currency: editorState.currency,
@@ -304,10 +361,16 @@ class _ExpenseRecordEditorScaffold extends StatelessWidget {
                               .read<ExpenseRecordEditorCubit>()
                               .changeCurrency,
                         ),
+                        const SizedBox(height: 8),
+                        _DateTile(
+                          date: editorState.selectedDate,
+                          onTap: onPickDate,
+                        ),
+                        SizedBox(height: 12.h),
                       ],
                     ),
                   ),
-                  SizedBox(height: 14.h),
+                  const SizedBox(height: 12),
                   AppCard(
                     padding: EdgeInsets.all(16.w),
                     child: Column(
@@ -368,7 +431,7 @@ class _ExpenseRecordEditorScaffold extends StatelessWidget {
                       ],
                     ),
                   ),
-                  SizedBox(height: 14.h),
+                  const SizedBox(height: 12),
                   AppCard(
                     padding: EdgeInsets.all(16.w),
                     child: Column(
@@ -390,6 +453,7 @@ class _ExpenseRecordEditorScaffold extends StatelessWidget {
                         SizedBox(height: 12.h),
                         ProjectStageField(
                           projectName: editorState.projectName,
+                          projectId: projectId,
                           selected: editorState.projectStageName,
                           projects: projectEntriesFuture,
                           onChanged: context
@@ -401,11 +465,6 @@ class _ExpenseRecordEditorScaffold extends StatelessWidget {
                         _TripWorkLogTile(
                           editorState: editorState,
                           tripEntriesFuture: tripEntriesFuture,
-                        ),
-                        SizedBox(height: 12.h),
-                        _DateTile(
-                          date: editorState.selectedDate,
-                          onTap: onPickDate,
                         ),
                         SizedBox(height: 12.h),
                         AppTextField(

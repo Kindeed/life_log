@@ -28,8 +28,8 @@ class ProjectChannelOutlineRow extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final inset = constraints.maxWidth < 340
-            ? AppSpacing.md
-            : AppSpacing.lg;
+            ? AppSpacing.sm
+            : AppSpacing.md;
         final isMonth = level == ProjectChannelOutlineLevel.month;
         final isRecord = level == ProjectChannelOutlineLevel.record;
         final radius = BorderRadius.vertical(
@@ -59,9 +59,9 @@ class ProjectChannelOutlineRow extends StatelessWidget {
               child: Padding(
                 padding: EdgeInsetsDirectional.fromSTEB(
                   isMonth ? 0 : (isRecord ? inset * 3 : inset),
+                  isRecord ? AppSpacing.xs : 0,
                   isRecord ? AppSpacing.sm : 0,
-                  isRecord ? AppSpacing.sm : 0,
-                  isRecord ? AppSpacing.sm : 0,
+                  isRecord ? AppSpacing.xs : 0,
                 ),
                 child: child,
               ),

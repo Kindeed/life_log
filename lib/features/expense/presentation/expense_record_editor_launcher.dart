@@ -10,6 +10,8 @@ Future<void> openExpenseRecordEditorPage(
   ExpenseRecordEntry? entry,
   DateTime? initialDate,
   String? initialProjectName,
+  int? initialProjectId,
+  String? initialProjectSyncId,
   String? initialProjectStageName,
   Future<void> Function()? onSavedOrDeleted,
 }) async {
@@ -24,6 +26,8 @@ Future<void> openExpenseRecordEditorPage(
         existingAlreadyDirty: input.alreadyDirty,
         initialDate: initialDate,
         initialProjectName: initialProjectName,
+        initialProjectId: initialProjectId,
+        initialProjectSyncId: initialProjectSyncId,
         initialProjectStageName: initialProjectStageName,
         onSavedOrDeleted: onSavedOrDeleted,
       ),

@@ -50,11 +50,25 @@ void main() {
       },
     );
 
-    for (final type in [
-      WorkLogEntryType.work,
-      WorkLogEntryType.rest,
-      WorkLogEntryType.leave,
-    ]) {
+    test(
+      'work entered from project keeps the selected identity and stage',
+      () async {
+        final repository = _EditorRepository();
+        final cubit = _editor(
+          repository: repository,
+          initialType: WorkLogEntryType.work,
+          initialProject: _project,
+          initialProjectStageName: '施工',
+        );
+        addTearDown(cubit.close);
+        await cubit.submit();
+        final saved = repository.savedEntries.single.entry;
+        expect(saved.projectId, _project.id);
+        expect(saved.projectSyncId, _project.syncId);
+        expect(saved.projectStageName, '施工');
+      },
+    );
+    for (final type in [WorkLogEntryType.rest, WorkLogEntryType.leave]) {
       test('does not inject project context into a new ${type.name}', () async {
         final repository = _EditorRepository();
         final cubit = _editor(
@@ -131,6 +145,80 @@ void main() {
       );
     }
 
+    test(
+      'P0 editing historical work preserves its original identity and stage',
+      () async {
+        final repository = _EditorRepository();
+        final cubit = _editor(
+          repository: repository,
+          existingEntry: WorkLogEntry(
+            id: 81,
+            date: DateTime(2026, 10, 5),
+            type: WorkLogEntryType.work,
+            projectId: 24,
+            projectName: '历史园区',
+            projectSyncId: 'historic-key',
+            projectStageName: '已移除阶段',
+            overtimeHours: 1.5,
+          ),
+          initialProject: _project,
+          initialProjectStageName: '施工',
+        );
+        addTearDown(cubit.close);
+        await cubit.submit();
+        final entry = repository.savedEntries.single.entry;
+        expect(
+          (
+            entry.id,
+            entry.projectId,
+            entry.projectSyncId,
+            entry.projectStageName,
+            entry.overtimeHours,
+          ),
+          (81, 24, 'historic-key', '已移除阶段', 1.5),
+        );
+      },
+    );
+    test(
+      'P0 moving a work record to a leave day is not an existing legacy conflict',
+      () async {
+        final repository = _EditorRepository();
+        final day = DateTime(2026, 6, 17);
+        final original = WorkLogEntry(
+          id: 8,
+          date: DateTime(2026, 6, 16),
+          type: WorkLogEntryType.work,
+          projectId: 18,
+          projectName: '北辰园区',
+        );
+        final cubit = _editor(repository: repository, existingEntry: original);
+        addTearDown(cubit.close);
+        cubit.changeDate(
+          day,
+          dayEntries: [
+            WorkLogEntry(id: 9, date: day, type: WorkLogEntryType.leave),
+          ],
+        );
+        expect(cubit.state.hasStatusConflict, isTrue);
+        expect(cubit.state.hasLegacyMultipleStatuses, isFalse);
+        await cubit.submit();
+        expect(cubit.state.failure?.code, 'work-log/editor/status-conflict');
+        expect(repository.savedEntries, isEmpty);
+        cubit.changeDate(
+          original.date,
+          dayEntries: [
+            original,
+            WorkLogEntry(
+              id: 10,
+              date: original.date,
+              type: WorkLogEntryType.leave,
+            ),
+          ],
+        );
+        expect(cubit.state.hasLegacyMultipleStatuses, isTrue);
+        expect(cubit.state.hasStatusConflict, isFalse);
+      },
+    );
     test('existing ordinary work ignores initial trip context', () async {
       final repository = _EditorRepository();
       final cubit = _editor(
@@ -310,7 +398,7 @@ void main() {
       expect(cubit.state.status, WorkLogEditorStatus.saved);
     });
 
-    test('saves a project link only for business-trip entries', () async {
+    test('saves an explicitly selected trip project link', () async {
       final repository = _EditorRepository();
       final cubit = _editor(repository: repository);
       addTearDown(cubit.close);
@@ -329,7 +417,7 @@ void main() {
       expect(saved.projectName, '项目 A');
     });
 
-    test('clears project link when entry is not a business trip', () async {
+    test('changing entry type clears a previous project link', () async {
       final repository = _EditorRepository();
       final cubit = _editor(
         repository: repository,
@@ -491,35 +579,44 @@ void main() {
       expect(find.byType(LogEditView), findsNothing);
     });
 
-    testWidgets('project selectors are scoped to the business-trip form', (
-      tester,
-    ) async {
-      tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = const Size(375, 812);
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
+    testWidgets(
+      'project selectors support work and trips but stay out of leave and rest',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(375, 812);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
 
-      configureWorkLogFeatureDependencies(repository: _EditorRepository());
+        configureWorkLogFeatureDependencies(repository: _EditorRepository());
 
-      await tester.pumpWidget(
-        ScreenUtilInit(
-          designSize: const Size(375, 812),
-          builder: (context, _) => MaterialApp(
-            home: LogEditView(selectedDate: DateTime(2026, 5, 9)),
+        await tester.pumpWidget(
+          ScreenUtilInit(
+            designSize: const Size(375, 812),
+            builder: (context, _) => MaterialApp(
+              home: LogEditView(selectedDate: DateTime(2026, 5, 9)),
+            ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
 
-      expect(find.text('加班时长'), findsOneWidget);
-      expect(find.text('无关联项目'), findsNothing);
+        expect(find.text('加班时长'), findsOneWidget);
+        expect(find.text('无关联项目'), findsOneWidget);
 
-      await tester.tap(find.text('出差'));
-      await tester.pumpAndSettle();
+        await tester.tap(find.text('出差'));
+        await tester.pumpAndSettle();
 
-      expect(find.text('城市/地点'), findsOneWidget);
-      expect(find.text('无关联项目'), findsOneWidget);
-    });
+        expect(find.text('城市/地点'), findsOneWidget);
+        expect(find.text('无关联项目'), findsOneWidget);
+        for (final type in ['请假', '休息']) {
+          await tester.tap(find.text(type));
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('work-log-project-field')),
+            findsNothing,
+          );
+        }
+      },
+    );
 
     testWidgets('editor semantics remain stable while switching entry types', (
       tester,

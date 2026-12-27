@@ -8,6 +8,8 @@ Future<void> showEvidenceEditorSheet(
   BuildContext context, {
   ExpenseEvidence? existing,
   String? initialProject,
+  int? initialProjectId,
+  String? initialProjectSyncId,
   String? initialProjectStageName,
   String? sourcePath,
   String? sourceExtension,
@@ -18,6 +20,8 @@ Future<void> showEvidenceEditorSheet(
       EvidenceEditorSheet(
         existing: existing,
         initialProject: initialProject,
+        initialProjectId: initialProjectId,
+        initialProjectSyncId: initialProjectSyncId,
         initialProjectStageName: initialProjectStageName,
         sourcePath: sourcePath,
         sourceExtension: sourceExtension,
@@ -31,6 +35,8 @@ Future<void> showEvidenceEditorBottomSheet(
   BuildContext context, {
   ExpenseEvidence? existing,
   String? initialProject,
+  int? initialProjectId,
+  String? initialProjectSyncId,
   String? initialProjectStageName,
   String? sourcePath,
   String? sourceExtension,
@@ -42,6 +48,8 @@ Future<void> showEvidenceEditorBottomSheet(
     builder: (_) => EvidenceEditorSheet(
       existing: existing,
       initialProject: initialProject,
+      initialProjectId: initialProjectId,
+      initialProjectSyncId: initialProjectSyncId,
       initialProjectStageName: initialProjectStageName,
       sourcePath: sourcePath,
       sourceExtension: sourceExtension,

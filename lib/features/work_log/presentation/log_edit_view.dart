@@ -7,6 +7,7 @@ class LogEditView extends StatelessWidget {
   final DateTime selectedDate;
   final WorkLogEntry? existingEntry;
   final bool existingAlreadyDirty;
+  final List<WorkLogEntry> dayEntries;
   final WorkLogEntryType? initialType;
   final ProjectEntry? initialProject;
   final String? initialProjectStageName;
@@ -17,6 +18,7 @@ class LogEditView extends StatelessWidget {
     required this.selectedDate,
     this.existingEntry,
     this.existingAlreadyDirty = false,
+    this.dayEntries = const <WorkLogEntry>[],
     this.initialType,
     this.initialProject,
     this.initialProjectStageName,
@@ -31,6 +33,7 @@ class LogEditView extends StatelessWidget {
           selectedDate: selectedDate,
           existingEntry: existingEntry,
           existingAlreadyDirty: existingAlreadyDirty,
+          dayEntries: dayEntries,
           initialType: initialType,
           initialProject: initialProject,
           initialProjectStageName: initialProjectStageName,

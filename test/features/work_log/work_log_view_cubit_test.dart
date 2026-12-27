@@ -184,7 +184,7 @@ void main() {
   });
 
   testWidgets(
-    'fab creates a new work-log entry when the selected day has logs',
+    'fab rejects conflicting work status and preserves existing leave',
     (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(375, 812);
@@ -217,9 +217,9 @@ void main() {
       await tester.tap(find.text('保存'));
       await tester.pumpAndSettle();
 
-      expect(repository.savedEntries.last.id, 0);
-      expect(repository.savedEntries.last.type, WorkLogEntryType.work);
-      expect(find.text('正常出勤'), findsOneWidget);
+      expect(repository.savedEntries.single.id, 9);
+      expect(repository.savedEntries.single.type, WorkLogEntryType.leave);
+      expect(find.textContaining('这一天已有'), findsWidgets);
     },
   );
 

@@ -135,6 +135,14 @@ final class ExpenseRecordEditorState extends Equatable {
 }
 
 final class ExpenseRecordEditorCubit extends Cubit<ExpenseRecordEditorState> {
+  int? _linkedId;
+  String? _linkedSync, _linkedName;
+  void bindProject(String name, int? id, String? sync) {
+    _linkedName = name.trim();
+    _linkedId = id;
+    _linkedSync = sync;
+  }
+
   final SaveExpenseRecordEntry _saveEntry;
   final DeleteExpenseRecordEntry _deleteEntry;
 
@@ -352,13 +360,23 @@ final class ExpenseRecordEditorCubit extends Cubit<ExpenseRecordEditorState> {
 
     return ExpenseRecordEntry(
       id: state.existingEntry?.id ?? 0,
+      createdAt: state.existingEntry?.createdAt,
+      updatedAt: state.existingEntry?.updatedAt,
       expenseDate: state.selectedDate,
       amount: amount,
       currency: state.currency,
       category: state.category,
       merchant: _emptyToNull(state.merchant),
-      projectId: isSameProject ? state.existingEntry?.projectId : null,
-      projectSyncId: isSameProject ? state.existingEntry?.projectSyncId : null,
+      projectId: isSameProject
+          ? state.existingEntry?.projectId
+          : projectName == _linkedName
+          ? _linkedId
+          : null,
+      projectSyncId: isSameProject
+          ? state.existingEntry?.projectSyncId
+          : projectName == _linkedName
+          ? _linkedSync
+          : null,
       projectName: projectName,
       projectStageName: hasProject
           ? _emptyToNull(state.projectStageName)

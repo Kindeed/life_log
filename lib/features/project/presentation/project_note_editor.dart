@@ -1,3 +1,4 @@
+import 'package:life_log/features/project/presentation/project_entry_panel.dart';
 import 'package:flutter/material.dart';
 import 'package:life_log/common/utils/formatters.dart';
 import 'package:life_log/common/widgets/app_bottom_sheet.dart';
@@ -54,6 +55,7 @@ class ProjectNoteEditor extends StatefulWidget {
 }
 
 class _ProjectNoteEditorState extends State<ProjectNoteEditor> {
+  final _writing = FocusNode();
   late final TextEditingController _content;
   late final Future<List<ProjectEntry>> _projects;
   late final SaveProjectNoteEntry _saveEntry;
@@ -63,6 +65,21 @@ class _ProjectNoteEditorState extends State<ProjectNoteEditor> {
   late DateTime _date;
   late String _stage;
   bool _busy = false;
+  bool _followUp = false;
+  ProjectNoteEntry? get _target => _followUp ? null : widget.existing;
+  DateTime? _followUpDate;
+  void _switchMode(bool followUp) {
+    if (_changed || _busy) return;
+    setState(() {
+      _followUp = followUp;
+      _followUpDate = followUp ? DateUtils.dateOnly(DateTime.now()) : null;
+      _date = _followUpDate ?? _initialDate;
+      _content.text = _target?.content ?? '';
+      _error = null;
+    });
+    if (followUp) _writing.requestFocus();
+  }
+
   bool _finished = false;
   String? _error;
 
@@ -83,13 +100,14 @@ class _ProjectNoteEditorState extends State<ProjectNoteEditor> {
 
   @override
   void dispose() {
+    _writing.dispose();
     _content.dispose();
     super.dispose();
   }
 
   bool get _changed =>
-      _content.text != (widget.existing?.content ?? '') ||
-      _date != _initialDate ||
+      _content.text != (_target?.content ?? '') ||
+      _date != (_followUpDate ?? _initialDate) ||
       _stage != _initialStage;
 
   Future<void> _chooseDate() async {
@@ -116,7 +134,7 @@ class _ProjectNoteEditorState extends State<ProjectNoteEditor> {
       _error = null;
     });
     final now = DateTime.now();
-    final old = widget.existing;
+    final old = _target;
     final result = await _saveEntry(
       ProjectNoteEntry(
         id: old?.id ?? 0,
@@ -143,7 +161,7 @@ class _ProjectNoteEditorState extends State<ProjectNoteEditor> {
   }
 
   Future<void> _delete() async {
-    if (_busy || widget.existing == null) return;
+    if (_busy || _target == null) return;
     // Keep the editor locked while the confirmation is open.
     setState(() => _busy = true);
     final confirmed = await showDialog<bool>(
@@ -202,27 +220,53 @@ class _ProjectNoteEditorState extends State<ProjectNoteEditor> {
     hasChanges: !_finished && _changed,
     busy: _busy,
     child: AppSheetScaffold(
-      title: widget.existing == null ? '写文字记录' : '编辑文字记录',
+      title: _followUp
+          ? '补充进展'
+          : widget.existing == null
+          ? '写文字记录'
+          : '编辑文字记录',
       scrollable: true,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            widget.project.name,
-            style: Theme.of(context).textTheme.titleSmall,
-          ),
-          const SizedBox(height: 8),
-          Text(
-            '记录设备状态、现场情况、沟通事项或待跟进的问题。文字记录保存在本机，可随本地备份导出。',
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
+          if (widget.existing != null) ...[
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                for (final follow in [false, true])
+                  ChoiceChip(
+                    selected: follow == _followUp,
+                    label: Text(follow ? '另记一条' : '修改原文'),
+                    onSelected: _busy || _changed
+                        ? null
+                        : (_) => _switchMode(follow),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+          ],
+          ProjectModeTransition(
+            child: ProjectContextBar(
+              key: ValueKey(_followUp),
+              label: widget.project.name,
+              icon: _target != null
+                  ? Icons.edit_outlined
+                  : Icons.note_add_outlined,
+              detail: _followUp
+                  ? '新增独立记录，保留原文和原日期'
+                  : _target != null
+                  ? '保存将修改这条记录'
+                  : '文字仅保存在本机，可随备份导出',
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
           AppTextField(
             controller: _content,
+            focusNode: _writing,
+            autofocus: widget.existing == null,
             enabled: !_busy,
-            maxLines: 6,
+            maxLines: 4,
             keyboardType: TextInputType.multiline,
             labelText: '记录内容',
             hintText: '今天发生了什么，需要记下什么…',
@@ -258,7 +302,7 @@ class _ProjectNoteEditorState extends State<ProjectNoteEditor> {
                     : () => Navigator.of(context).maybePop(),
                 child: const Text('取消'),
               ),
-              if (widget.existing != null)
+              if (_target != null)
                 TextButton(
                   onPressed: _busy ? null : _delete,
                   child: Text(
@@ -269,7 +313,7 @@ class _ProjectNoteEditorState extends State<ProjectNoteEditor> {
                   ),
                 ),
               AppButton.primary(
-                label: '保存记录',
+                label: _followUp ? '保存新记录' : '保存记录',
                 isLoading: _busy,
                 onPressed: _busy ? null : _submit,
               ),

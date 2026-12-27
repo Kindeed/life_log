@@ -1,3 +1,7 @@
+import 'package:life_log/features/project/data/legacy_project_repository_adapter.dart';
+import 'package:life_log/features/project/data/project_plan_row.dart';
+import 'package:life_log/features/project/data/project_plan_repository.dart';
+import 'package:life_log/features/project/domain/entities/project_plan.dart';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -228,6 +232,22 @@ void main() {
           updatedAt: DateTime(2026, 10, 11),
         ),
       );
+      final planRepo = ProjectPlanRepository(
+        db.database,
+        () => db.currentOwnerUserId,
+        () => db.databaseGeneration,
+      );
+      final oldIdentity = planRepo.identity;
+      await planRepo.save(
+        project.toProjectEntry(),
+        PlanItem(
+          projectId: project.id,
+          kind: PlanKind.task,
+          title: '备份待办',
+          due: DateTime(2027, 1, 1),
+        ),
+        oldIdentity,
+      );
       await db.syncRemoteProjectToLocal({
         'id': 64,
         'sync_id': project.syncId,
@@ -241,6 +261,14 @@ void main() {
       await BackupService.restoreFromBackup(archiveBackup);
       final restoredProject = (await db.getProject(project.id))!;
       expect(restoredProject.isLocalArchive, isTrue);
+      final restored = (await planRepo.read()).single;
+      expect(restored.title, '备份待办');
+      expect(restored.due, DateTime(2027, 1, 1));
+      expect(oldIdentity, isNot(planRepo.identity));
+      await expectLater(
+        planRepo.save(project.toProjectEntry(), restored, oldIdentity),
+        throwsStateError,
+      );
       expect(restoredProject.status, ProjectStatus.archived);
       expect(await db.getAllProjectsForSync(), isEmpty);
       expect(await db.getPendingProjectsForSync(), isEmpty);
@@ -272,7 +300,11 @@ void main() {
       final olderName = 'pre_notes_${DateTime.now().microsecondsSinceEpoch}';
       final older = await IsarDatabase.open(
         schemas: DbService.schemas
-            .where((schema) => schema.name != ProjectNoteSchema.name)
+            .where(
+              (schema) =>
+                  schema.name != ProjectNoteSchema.name &&
+                  schema.name != ProjectPlanRowSchema.name,
+            )
             .map(
               (schema) => schema.name == 'Project' ? old.ProjectSchema : schema,
             )
@@ -357,6 +389,7 @@ void main() {
       expect(amount.projectId, project.id);
       expect(amount.projectSyncId, project.syncId);
       expect(await db.isar.projectNotes.count(), 0);
+      expect(await db.isar.projectPlanRows.count(), 0);
     },
   );
 

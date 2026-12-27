@@ -29,13 +29,20 @@ final class LegacyProjectRepositoryAdapter implements ProjectRepositoryPort {
     if (project == null) {
       throw StateError('Project not found: ${entry.name}');
     }
+    final oldName = project.name;
+    if (entry.syncId != null && entry.syncId != project.syncId) {
+      throw StateError('项目身份已变化');
+    }
     project
       ..name = entry.name
       ..status = entry.status.toProjectStatus()
       ..stageNames = normalizedProjectStageNames(entry.stageNames)
       ..localCoverPath = entry.localCoverPath
       ..coverImagePath = entry.coverImagePath;
-    final saved = await _repository.saveProject(project);
+    final saved = await _repository.saveProject(
+      project,
+      renameFrom: entry.name == oldName ? null : oldName,
+    );
     return saved.toProjectEntry();
   }
 

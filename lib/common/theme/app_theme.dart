@@ -14,22 +14,40 @@ class AppTheme {
   static ThemeData darkWith([ColorScheme? dynamicScheme]) =>
       _build(dynamicScheme ?? _scheme(Brightness.dark));
 
-  static ColorScheme _scheme(Brightness brightness) =>
-      ColorScheme.fromSeed(
-        seedColor: AppColors.primaryBlue,
+  // Opt-in for the independent UI review build. Dynamic system colors win.
+  static ColorScheme _scheme(Brightness brightness) {
+    if (const bool.fromEnvironment('LIFELOG_PROJECT_PREVIEW')) {
+      final dark = brightness == Brightness.dark;
+      return ColorScheme.fromSeed(
+        seedColor: const Color(0xff287acc),
         brightness: brightness,
-        dynamicSchemeVariant: DynamicSchemeVariant.tonalSpot,
       ).copyWith(
-        surface: brightness == Brightness.light
-            ? AppColors.lightCard
-            : AppColors.darkCard,
-        surfaceContainerLowest: brightness == Brightness.light
-            ? AppColors.lightBackground
-            : AppColors.darkBackground,
-        surfaceContainerLow: brightness == Brightness.light
-            ? AppColors.lightMutedSurface
-            : AppColors.darkMutedSurface,
+        primary: Color(dark ? 0xff409cff : 0xff0062cc),
+        onPrimary: Color(dark ? 0xff080a0e : 0xffffffff),
+        surfaceContainerLowest: Color(dark ? 0xff080a0e : 0xfff5f7fa),
+        surface: Color(dark ? 0xff12151b : 0xffffffff),
+        surfaceContainerLow: Color(dark ? 0xff1a1e26 : 0xffeff2f7),
+        surfaceContainer: Color(dark ? 0xff242933 : 0xffe6eaf1),
+        onSurface: Color(dark ? 0xfff4f6fa : 0xff111318),
+        onSurfaceVariant: Color(dark ? 0xffa6adbb : 0xff565e6d),
       );
+    }
+    return ColorScheme.fromSeed(
+      seedColor: AppColors.primaryBlue,
+      brightness: brightness,
+      dynamicSchemeVariant: DynamicSchemeVariant.tonalSpot,
+    ).copyWith(
+      surface: brightness == Brightness.light
+          ? AppColors.lightCard
+          : AppColors.darkCard,
+      surfaceContainerLowest: brightness == Brightness.light
+          ? AppColors.lightBackground
+          : AppColors.darkBackground,
+      surfaceContainerLow: brightness == Brightness.light
+          ? AppColors.lightMutedSurface
+          : AppColors.darkMutedSurface,
+    );
+  }
 
   static ThemeData _build(ColorScheme colorScheme) {
     final isDark = colorScheme.brightness == Brightness.dark;

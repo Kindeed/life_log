@@ -107,6 +107,29 @@ final class ProjectNoteDao {
     return result;
   }
 
+  Future<List<ProjectNote>> readDirectoryNotes() async {
+    final source = database.isar;
+    final owner = currentOwnerUserId();
+    final token = contextToken?.call();
+    final result = await database.readTxn(() async {
+      final parents = {
+        for (final p in await source.projects.where().findAll())
+          if (p.deletedAt == null && _visible(p.ownerUserId, owner)) p.id: p,
+      };
+      final rows = await source.projectNotes.where().findAll();
+      return rows
+          .where((note) {
+            final parent = parents[note.projectId];
+            return parent != null &&
+                _visible(note.ownerUserId, owner) &&
+                _belongsToProject(note, parent);
+          })
+          .toList(growable: false);
+    });
+    _checkContext(source, owner, token);
+    return result;
+  }
+
   Stream<void> watch() =>
       database.watch((isar) => isar.projectNotes.watchLazy());
 

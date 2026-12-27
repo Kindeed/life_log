@@ -1,3 +1,8 @@
+import 'package:life_log/features/project/domain/entities/project_plan.dart';
+import 'package:life_log/features/project/presentation/project_plan_controller.dart';
+import '../../support/project_plan_fixture.dart';
+import 'package:life_log/features/photo/presentation/capture_dialog.dart';
+import 'package:life_log/features/photo/presentation/gallery_import_view.dart';
 import 'package:life_log/features/photo/application/assign_photo_stage.dart';
 import 'package:life_log/features/photo/domain/repositories/photo_stage_repository_port.dart';
 import 'package:life_log/common/widgets/app_amount_field.dart';
@@ -76,6 +81,22 @@ const _icons = String.fromEnvironment('UI_REVIEW_ICONS');
 const _photo = String.fromEnvironment('UI_REVIEW_PHOTO');
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel('plugins.flutter.io/path_provider');
+  late Directory directory;
+  setUpAll(() async {
+    directory = await Directory.systemTemp.createTemp(
+      'lifelog-project-review-',
+    );
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (_) async => directory.path);
+  });
+  tearDownAll(() async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, null);
+    if (await directory.list().isEmpty) await directory.delete();
+  });
+
   for (final latestFails in [false, true]) {
     testWidgets(
       'account boundary awaits superseding watcher ${latestFails ? 'failure' : 'success'}',
@@ -246,7 +267,389 @@ void main() {
     }
   });
   tearDown(() async => serviceLocator.reset());
+  Future<(_Fixture, PlanFixture, GlobalKey)> showPlan(
+    WidgetTester tester, {
+    double width = 390,
+    double scale = 1,
+    bool dark = true,
+    bool reduced = false,
+  }) async {
+    _phone(tester, width: width);
+    final f = await _Fixture.ready();
+    f.projects.entries = [
+      const ProjectEntry(
+        id: 1,
+        name: '北辰园区',
+        status: ProjectEntryStatus.active,
+        stageNames: ['踏勘', '安装', '联调', '验收'],
+      ),
+    ];
+    await f.projectCubit.loadEntries();
+    f.trips.entries = [
+      _trip(12, '滨江站'),
+      for (final pair in [(55, 4, 2.5), (56, 4, 1.0), (57, 3, 0.0)])
+        WorkLogEntry(
+          id: pair.$1,
+          date: DateTime(2026, 10, pair.$2),
+          type: WorkLogEntryType.work,
+          projectId: 1,
+          projectName: '北辰园区',
+          projectStageName: '联调',
+          overtimeHours: pair.$3,
+        ),
+      WorkLogEntry(
+        id: 58,
+        date: _day,
+        type: WorkLogEntryType.work,
+        projectId: 2,
+        projectName: '北辰园区',
+        overtimeHours: 99,
+      ),
+    ];
+    f.expenses.entries = [
+      _expense(1, amount: 1280),
+      _expense(2, currency: 'USD', amount: 35),
+    ];
+    f.evidence.entries = [
+      _receipt(4, amount: 420),
+      _receipt(5, currency: 'USD', amount: 35),
+      _receipt(6),
+    ];
+    await Future.wait([
+      f.expenseCubit.loadEntries(),
+      f.evidenceCubit.loadEntries(),
+    ]);
+    f.notes.entries = [
+      _note(
+        12,
+        '完成机柜接线，主链路已通。明早复核信号强度，再与甲方确认验收时间。',
+        stage: '联调',
+        date: planDay(-1),
+      ),
+      _note(13, '补录早期勘察', stage: '踏勘', date: planDay(-10)),
+    ];
+    serviceLocator.registerSingleton<SaveProjectNoteEntry>(
+      SaveProjectNoteEntry(f.notes),
+    );
+    final port = PlanFixture(sitePlans(1));
+    addTearDown(port.changes.close);
+    serviceLocator.registerFactory<ProjectPlanController>(
+      () => ProjectPlanController(port, work: f.trips),
+    );
+    final key = GlobalKey();
+    await tester.pumpWidget(
+      _harness(
+        f.view(),
+        dark: dark,
+        scale: scale,
+        boundary: key,
+        reducedMotion: reduced,
+      ),
+    );
+    await tester.pumpAndSettle();
+    return (f, port, key);
+  }
 
+  Future<void> tapPlan(WidgetTester tester, Finder target) async {
+    await tester.ensureVisible(target);
+    await tester.pumpAndSettle();
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+  }
+
+  for (final spec in [
+    (390.0, 1.0, true),
+    (320.0, 2.0, true),
+    (840.0, 1.0, true),
+    (390.0, 1.0, false),
+  ]) {
+    final label = '${spec.$3 ? "dark" : "light"}-${spec.$1.toInt()}';
+    testWidgets('P0 project overview and progress $label', (tester) async {
+      final (_, port, key) = await showPlan(
+        tester,
+        width: spec.$1,
+        scale: spec.$2,
+        dark: spec.$3,
+        reduced: spec.$1 == 320,
+      );
+      expect(find.text('已完成 2 / 4 个阶段'), findsOneWidget);
+      await _capture(tester, key, 'overview-$label');
+      expect(tester.takeException(), isNull);
+      if (label != 'dark-390') return;
+      expect(find.textContaining('主链路已通'), findsOneWidget);
+      expect(find.text('补录早期勘察'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('phase-安装')));
+      await tester.pumpAndSettle();
+      await _capture(tester, key, 'phase-menu');
+      await tester.tap(find.text('未开始').last);
+      await tester.pumpAndSettle();
+      expect(find.text('已完成 1 / 4 个阶段'), findsOneWidget);
+      expect(port.items.firstWhere((e) => e.id == 2).done, isFalse);
+      await tester.tap(find.byKey(const ValueKey('phase-安装')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('已完成').last);
+      await tester.pump();
+      for (int frame = 0; frame < 13; frame++) {
+        await tester.pump(const Duration(milliseconds: 32));
+        await _capture(tester, key, 'phase-$frame');
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('已完成 2 / 4 个阶段'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('P0 project task add update complete reopen and delete', (
+    tester,
+  ) async {
+    final (_, port, key) = await showPlan(tester);
+    await tapPlan(tester, find.text('新增待办'));
+    final field = find.byKey(const ValueKey('plan-input'));
+    await tester.enterText(field, '复测备用链路');
+    await tapPlan(tester, find.text('明天').last);
+    await _capture(tester, key, 'task-new');
+    await tapPlan(tester, find.text('保存待办'));
+    PlanItem item() => port.items.firstWhere((e) => e.id == 201);
+    expect(item().stage, '联调');
+    expect(item().due, planDay(1));
+    await tapPlan(tester, find.text('复测备用链路'));
+    await tester.enterText(field, '复测备用链路并留档');
+    await tapPlan(tester, find.byTooltip('清除截止日期'));
+    await tapPlan(tester, find.text('保存待办'));
+    expect(item().due, isNull);
+    expect(item().title, '复测备用链路并留档');
+    final box = find.descendant(
+      of: find.byKey(const ValueKey('task-201')),
+      matching: find.byType(Checkbox),
+    );
+    await tapPlan(tester, box);
+    expect(item().done, isTrue);
+    await tapPlan(tester, find.text('已完成待办 · 2'));
+    await tapPlan(tester, box);
+    expect(item().done, isFalse);
+    await tapPlan(tester, find.text(item().title));
+    await _capture(tester, key, 'task-edit');
+    await tapPlan(tester, find.text('删除待办'));
+    await tapPlan(tester, find.text('确认删除'));
+    expect(port.items.any((i) => i.id == 201), isFalse);
+    expect(port.items, hasLength(7));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('P0 staffing, work days, trips and ledger remain separate', (
+    tester,
+  ) async {
+    final (_, port, key) = await showPlan(tester);
+    final overview = find.byKey(const PageStorageKey('overview-1'));
+    await tester.drag(overview, const Offset(0, -560));
+    await tester.pumpAndSettle();
+    expect(find.text('出勤 2 天 · 加班 3.5 小时'), findsOneWidget);
+    expect(find.text('1 天 · 1 条记录'), findsOneWidget);
+    expect(find.text('计划 6 人'), findsOneWidget);
+    await _capture(tester, key, 'business');
+    await tapPlan(tester, find.text('项目定员'));
+    final field = find.byKey(const ValueKey('plan-input'));
+    await tester.enterText(field, '0');
+    await tapPlan(tester, find.text('保存定员'));
+    expect(find.text('请输入正整数，留空可取消定员'), findsOneWidget);
+    await tester.enterText(field, '8');
+    await tester.pumpAndSettle();
+    await _capture(tester, key, 'staffing');
+    await tapPlan(tester, find.text('保存定员'));
+    expect(port.items.firstWhere((e) => e.id == 4).staffing, 8);
+    expect(find.text('计划 8 人'), findsOneWidget);
+    await tapPlan(tester, find.text('个人工时'));
+    expect(find.text('2026-10-04'), findsNWidgets(2));
+    await _capture(tester, key, 'work');
+    await tapPlan(tester, find.text('个人工时'));
+    await tapPlan(tester, find.text('项目出差'));
+    expect(
+      find.byKey(const ValueKey('project-stage-selector')),
+      findsOneWidget,
+    );
+    await _capture(tester, key, 'trip');
+    await tapPlan(tester, find.text('概览'));
+    await tester.drag(overview, const Offset(0, -950));
+    await tester.pumpAndSettle();
+    await _capture(tester, key, 'accounting');
+    expect(find.textContaining('1 份未填金额'), findsOneWidget);
+    await tapPlan(tester, find.text('待报销 · 3 份'));
+    await _capture(tester, key, 'pending');
+    expect(find.textContaining('待报销'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('P0 progress note uses current stage and refreshes latest', (
+    tester,
+  ) async {
+    final (f, _, key) = await showPlan(tester);
+    await tapPlan(tester, find.text('补记进展'));
+    await tester.enterText(
+      find.widgetWithText(TextFormField, '记录内容'),
+      '复核完成，信号稳定',
+    );
+    await tester.pumpAndSettle();
+    await _capture(tester, key, 'progress-write');
+    await tapPlan(tester, find.text('保存记录'));
+    expect(f.notes.entries.last.projectId, 1);
+    expect(f.notes.entries.last.projectStageName, '联调');
+    expect(find.text('复核完成，信号稳定'), findsOneWidget);
+  });
+
+  for (final trip in [false, true]) {
+    testWidgets(
+      'P0 new project work and trip carry current identity trip=$trip',
+      (tester) async {
+        final (f, _, key) = await showPlan(tester);
+        serviceLocator.registerSingleton<SaveWorkLogEntry>(
+          SaveWorkLogEntry(f.trips),
+        );
+        serviceLocator.registerSingleton<DeleteWorkLogEntry>(
+          DeleteWorkLogEntry(f.trips),
+        );
+        serviceLocator.registerSingleton<LoadProjectEntries>(
+          LoadProjectEntries(f.projects),
+        );
+        await tapPlan(tester, find.byTooltip('添加记录'));
+        if (!trip) await _capture(tester, key, 'add-menu');
+        await tapPlan(tester, find.text(trip ? '记录出差' : '记录工作').last);
+        final editor = tester.widget<AddLogSheet>(find.byType(AddLogSheet));
+        expect(editor.initialProject?.id, 1);
+        expect(editor.initialProjectStageName, '联调');
+        expect(
+          editor.initialType,
+          trip ? WorkLogEntryType.businessTrip : WorkLogEntryType.work,
+        );
+        expect(find.text(trip ? '项目出差' : '项目工时'), findsWidgets);
+        await _capture(tester, key, trip ? 'trip-new' : 'work-new');
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets('P0 empty states and changed scope protect a draft', (
+    tester,
+  ) async {
+    final (f, port, key) = await showPlan(tester);
+    port.items.clear();
+    port.changes.add(null);
+    f.projects.entries = [
+      const ProjectEntry(
+        id: 1,
+        name: '北辰园区',
+        status: ProjectEntryStatus.active,
+      ),
+    ];
+    await f.projectCubit.loadEntries();
+    await tester.pumpAndSettle();
+    expect(find.text('设置项目阶段'), findsOneWidget);
+    expect(find.text('记录下一步要做的事'), findsOneWidget);
+    await _capture(tester, key, 'empty-plan');
+    await tapPlan(tester, find.text('新增待办'));
+    await tester.enterText(find.byKey(const ValueKey('plan-input')), '旧账号草稿');
+    port.identity = Object();
+    port.changes.add(null);
+    await tester.pumpAndSettle();
+    await tapPlan(tester, find.text('保存待办'));
+    expect(find.text('数据正在更新，请重新打开'), findsOneWidget);
+    expect(port.items, isEmpty);
+  });
+
+  testWidgets(
+    'P0 narrow editor with keyboard and reduced motion retains form',
+    (tester) async {
+      final (_, port, key) = await showPlan(
+        tester,
+        width: 320,
+        scale: 2,
+        reduced: true,
+      );
+      await tapPlan(tester, find.text('新增待办').first);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 280);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.enterText(
+        find.byKey(const ValueKey('plan-input')),
+        '检查主机房交换设备',
+      );
+      await tester.pumpAndSettle();
+      await _capture(tester, key, 'keyboard');
+      await tapPlan(tester, find.text('保存待办'));
+      expect(port.items.last.title, '检查主机房交换设备');
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'P0 many tasks keep business data reachable and do not trigger work rereads',
+    (tester) async {
+      final (f, port, key) = await showPlan(tester);
+      final reads = f.trips.reads;
+      port.items.addAll([
+        for (int n = 0; n < 20; n++)
+          PlanItem(
+            id: n + 60,
+            projectId: 1,
+            kind: PlanKind.task,
+            title: '调试复查第${n + 1}项',
+          ),
+      ]);
+      port.changes.add(null);
+      await tester.pumpAndSettle();
+      expect(f.trips.reads, reads);
+      expect(find.text('待办 · 22'), findsOneWidget);
+      expect(find.text('其余待办 · 19'), findsOneWidget);
+      expect(find.text('调试复查第2项'), findsNothing);
+      await _capture(tester, key, 'many-tasks');
+      await tapPlan(tester, find.text('其余待办 · 19'));
+      expect(find.text('调试复查第2项'), findsOneWidget);
+      await tapPlan(tester, find.text('其余待办 · 19'));
+      expect(find.text('工时与定员'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'stage quick note keeps the filter and uses event date for the last update',
+    (tester) async {
+      _phone(tester);
+      final f = await _Fixture.ready();
+      f.notes.entries = [
+        _note(81, '等待确认', stage: '立项', date: DateTime(2026, 11, 12)),
+        _note(82, '补录旧进展', stage: '立项', date: DateTime(2026, 11, 9)),
+      ];
+      serviceLocator.registerSingleton<SaveProjectNoteEntry>(
+        SaveProjectNoteEntry(f.notes),
+      );
+      final key = GlobalKey();
+      await tester.pumpWidget(_harness(f.view(), dark: true, boundary: key));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('project-stage-selector')));
+      await tester.pumpAndSettle();
+      expect(find.text('2026-11-12 · 等待确认'), findsOneWidget);
+      expect(find.textContaining(' · 补录旧进展'), findsNothing);
+      await tester.tap(find.byTooltip('补记立项'));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<EditableText>(find.byType(EditableText).first)
+            .focusNode
+            .hasFocus,
+        isTrue,
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, '记录内容'),
+        '客户已确认，周五进场',
+      );
+      await tester.pumpAndSettle();
+      await _capture(tester, key, 'quick');
+      await tester.tap(find.text('保存记录'));
+      await tester.pumpAndSettle();
+      expect(f.notes.entries.last.projectStageName, '立项');
+      expect(f.notes.entries.last.projectId, 1);
+      expect(f.notes.entries.last.content, '客户已确认，周五进场');
+      expect(f.notes.entries, hasLength(3));
+      expect(find.text('全部阶段'), findsOneWidget);
+    },
+  );
   testWidgets(
     'project channel reads, filters and edits stage text alongside media',
     (tester) async {
@@ -263,7 +666,8 @@ void main() {
       serviceLocator.registerSingleton<DeleteProjectNoteEntry>(
         DeleteProjectNoteEntry(f.notes),
       );
-      await tester.pumpWidget(_harness(f.view()));
+      final shot = GlobalKey();
+      await tester.pumpWidget(_harness(f.view(), dark: true, boundary: shot));
       await tester.pumpAndSettle();
       expect(find.text('设备压力偏高，已联系现场检查。'), findsOneWidget);
       expect(find.text('另一项目的内容'), findsNothing);
@@ -308,9 +712,162 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('生产安排：下午复查设备'), findsOneWidget);
       expect(find.text('生产安排：明早复查设备'), findsNothing);
+      final before = f.notes.entries.length;
+      await tester.tap(find.text('生产安排：下午复查设备'));
+      await tester.pumpAndSettle();
+      await _capture(tester, shot, 'edit');
+      await tester.tap(find.text('另记一条'));
+      await tester.pumpAndSettle();
+      expect(find.text('删除'), findsNothing);
+      await tester.enterText(
+        find.widgetWithText(TextFormField, '记录内容'),
+        '复查完成',
+      );
+      await tester.pumpAndSettle();
+      await _capture(tester, shot, 'follow');
+      await tester.tap(find.text('保存新记录'));
+      await tester.pumpAndSettle();
+      expect(f.notes.entries.length, before + 1);
+      expect(f.notes.entries.last.projectStageName, '立项');
+      expect(f.notes.entries.last.content, '复查完成');
+      expect(f.notes.entries.any((e) => e.content == '生产安排：下午复查设备'), isTrue);
     },
   );
 
+  testWidgets(
+    'pending shortcut isolates project and currencies ahead of 100 expenses',
+    (tester) async {
+      _phone(tester);
+      final f = await _Fixture.ready();
+      f.expenses.entries = List.generate(
+        100,
+        (i) => _expense(i + 1, amount: 54.5),
+      );
+      f.evidence.entries = [
+        _receipt(1, amount: 420),
+        _receipt(2, amount: 35, currency: 'USD', merchant: '交通票据'),
+        _receipt(3, amount: 25, projectId: 7, merchant: '其他项目'),
+      ];
+      await f.expenseCubit.loadEntries();
+      await f.evidenceCubit.loadEntries();
+      final key = GlobalKey();
+      await tester.pumpWidget(
+        _harness(f.view(openPending: true), dark: true, boundary: key),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('USD 35.00'), findsNWidgets(2));
+      expect(find.text('其他项目'), findsNothing);
+      expect(find.text('现场耗材'), findsNothing);
+      expect(find.textContaining('100 笔支出'), findsOneWidget);
+      await _capture(tester, key, 'pending');
+      await tester.tap(find.byKey(const ValueKey('evidence-1')));
+      await tester.pumpAndSettle();
+      expect(find.text('导出'), findsNothing);
+      expect(find.text('打开'), findsNothing);
+      expect(find.text('编辑'), findsOneWidget);
+      await _capture(tester, key, 'receipt-detail');
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets('project information opens from options with a stable identity', (
+    tester,
+  ) async {
+    _phone(tester);
+    final f = await _Fixture.ready();
+    final key = GlobalKey();
+    await tester.pumpWidget(_harness(f.view(), dark: true, boundary: key));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('项目选项'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('项目资料'));
+    await tester.pumpAndSettle();
+    expect(find.text('保存项目资料'), findsOneWidget);
+    await _capture(tester, key, 'info');
+  });
+  testWidgets(
+    'gallery selection and local photo filing use the injected offline source',
+    (tester) async {
+      _phone(tester);
+      final key = GlobalKey();
+      final source = _OfflineAlbum();
+      await tester.runAsync(source.load);
+      await tester.pumpWidget(
+        _harness(GalleryImportView(source: source), dark: true, boundary: key),
+      );
+      await tester.pumpAndSettle();
+      final grid = tester.getTopLeft(find.byType(GridView));
+      await tester.tapAt(grid + const Offset(44, 44));
+      await tester.tapAt(grid + const Offset(160, 44));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('已选 2 张'), findsOneWidget);
+      await _capture(tester, key, 'gallery');
+      await tester.pumpWidget(const SizedBox.shrink());
+      serviceLocator.registerFactory<PhotoCubit>(
+        () => PhotoCubit(
+          loadEntries: LoadPhotoEntries(_Photos([])),
+          watchEntries: WatchPhotoEntries(_Photos([])),
+        ),
+      );
+      final f = await _Fixture.ready();
+      serviceLocator.registerSingleton<LoadProjectEntries>(
+        LoadProjectEntries(f.projects),
+      );
+      await tester.pumpWidget(
+        _harness(
+          Builder(
+            builder: (c) => Scaffold(
+              body: TextButton(
+                onPressed: () => showCaptureDialog(
+                  c,
+                  initialProject: '项目A',
+                  initialProjectId: 1,
+                  initialProjectStageName: '现场交付',
+                  photoCount: 2,
+                  previewFilePaths: [source.path, source.path],
+                  onConfirmWithProject: (name, note, stage, id) {},
+                  onConfirm: (a, b) {},
+                ),
+                child: const Text('归档'),
+              ),
+            ),
+          ),
+          dark: true,
+          boundary: key,
+        ),
+      );
+      final ctx = tester.element(find.text('归档'));
+      await tester.runAsync(() async {
+        final provider = ResizeImage(
+          FileImage(File(source.path)),
+          width: 64,
+          height: 64,
+          policy: ResizeImagePolicy.fit,
+        );
+        await provider.evict();
+        await precacheImage(provider, ctx);
+      });
+      await tester.tap(find.text('归档'));
+      await tester.pumpAndSettle();
+      expect(find.text('导入 2 张照片'), findsOneWidget);
+      await _capture(tester, key, 'filing');
+    },
+  );
+  testWidgets('new project opens the first record picker only once', (
+    tester,
+  ) async {
+    _phone(tester);
+    final f = await _Fixture.ready();
+    await tester.pumpWidget(_harness(f.view(addFirst: true)));
+    await tester.pumpAndSettle();
+    expect(find.text('添加到「项目A」'), findsOneWidget);
+    Navigator.of(tester.element(find.text('写文字记录'))).pop();
+    await tester.pumpAndSettle();
+    expect(find.text('添加到「项目A」'), findsNothing);
+    expect(find.byTooltip('添加记录'), findsOneWidget);
+  });
   testWidgets('project trip action opens a new trip in the selected stage', (
     tester,
   ) async {
@@ -325,7 +882,8 @@ void main() {
     serviceLocator.registerSingleton<LoadProjectEntries>(
       LoadProjectEntries(f.projects),
     );
-    await tester.pumpWidget(_harness(f.view()));
+    final tripShot = GlobalKey();
+    await tester.pumpWidget(_harness(f.view(), dark: true, boundary: tripShot));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('project-stage-selector')));
     await tester.pumpAndSettle();
@@ -335,6 +893,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('记录出差'));
     await tester.pumpAndSettle();
+    await _capture(tester, tripShot, 'trip');
     final editor = tester.widget<AddLogSheet>(find.byType(AddLogSheet));
     expect(editor.existingEntry, isNull);
     expect(editor.initialType, WorkLogEntryType.businessTrip);
@@ -727,6 +1286,7 @@ void main() {
       serviceLocator.registerSingleton<LoadProjectEntries>(
         LoadProjectEntries(f.projects),
       );
+      final billShot = GlobalKey();
       await tester.pumpWidget(
         _harness(
           const EvidenceEditorSheet(
@@ -734,11 +1294,14 @@ void main() {
             initialProject: '项目A',
             initialProjectStageName: '立项',
           ),
+          dark: true,
+          boundary: billShot,
         ),
       );
       await tester.pumpAndSettle();
       expect(find.text('项目阶段'), findsOneWidget);
       expect(find.text('立项'), findsOneWidget);
+      await _capture(tester, billShot, 'receipt');
       expect(find.text('凭证金额（可选）'), findsOneWidget);
       expect(find.text('CNY'), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -2262,6 +2825,32 @@ void main() {
             await _settleUnavailableChannelPhoto(tester);
             expect(find.text('照片文件不可用'), findsOneWidget);
           }
+          if (_photo.isNotEmpty && !large) {
+            final image = tester
+                .widgetList<Image>(find.byType(Image))
+                .firstWhere((i) => i.image is ResizeImage);
+            final context = tester.element(find.byType(ProjectDetailView));
+            await tester.runAsync(() async {
+              await image.image.evict();
+              await precacheImage(image.image, context);
+            });
+            await tester.pumpWidget(const SizedBox.shrink());
+            await tester.pumpWidget(
+              _harness(
+                f.view(),
+                dark: dark,
+                scale: large ? 2 : 1,
+                boundary: boundary,
+              ),
+            );
+            await tester.pumpAndSettle();
+            expect(
+              tester
+                  .widgetList<RawImage>(find.byType(RawImage))
+                  .any((i) => i.image != null),
+              isTrue,
+            );
+          }
           await _capture(tester, boundary, '$prefix-activity');
           expect(find.byType(Tab), findsNothing);
           for (final tool in ['查看照片', '查看账目']) {
@@ -2269,6 +2858,16 @@ void main() {
               await tester.tap(find.byTooltip(tool));
               await tester.pump();
             });
+            if (_output.isNotEmpty && dark && !large && tool == '查看照片') {
+              for (var i = 0; i < 12; i++) {
+                await tester.pump(const Duration(milliseconds: 20));
+                expect(
+                  find.byKey(const PageStorageKey('project-activity')),
+                  findsNothing,
+                );
+                await _capture(tester, boundary, 'section-$i');
+              }
+            }
             await tester.pumpAndSettle();
             expect(tester.takeException(), isNull);
             if (_photo.isEmpty && tool == '查看照片') {
@@ -2294,6 +2893,13 @@ void main() {
             }
           }
           await tester.tap(find.byTooltip('添加记录'));
+          if (_output.isNotEmpty && prefix == 'dark-390') {
+            await tester.pump();
+            for (int frame = 0; frame < 12; frame++) {
+              await tester.pump(const Duration(milliseconds: 25));
+              await _capture(tester, boundary, 'motion-$frame');
+            }
+          }
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull);
           expect(find.text('记录支出'), findsOneWidget);
@@ -2664,6 +3270,7 @@ ExpenseRecordEntry _expense(
 EvidenceEntry _receipt(
   int id, {
   double? amount,
+  String currency = "CNY",
   EvidenceEntryStatus status = EvidenceEntryStatus.pending,
   int? projectId = 1,
   String merchant = '交付发票',
@@ -2674,6 +3281,7 @@ EvidenceEntry _receipt(
   projectName: '项目A',
   projectId: projectId,
   evidenceDate: _day,
+  currency: currency,
   amount: amount,
   merchant: merchant,
   status: status,
@@ -2755,9 +3363,13 @@ class _Fixture {
   }
 
   ProjectDetailView view({
+    bool openPending = false,
+    bool addFirst = false,
     AssignPhotoStage? assign,
     Stream<void> Function()? watchAccountScope,
   }) => ProjectDetailView(
+    openPending: openPending,
+    addFirst: addFirst,
     assignPhotoStage: assign,
     projectName: '项目A',
     projectId: 1,
@@ -2882,6 +3494,20 @@ class _Notes extends _Data<ProjectNoteEntry>
     ProjectNoteEntry entry, {
     Object? expectedContext,
   }) async {
+    if (entry.id == 0) {
+      final maxId = entries.fold<int>(0, (max, e) => e.id > max ? e.id : max);
+      entry = ProjectNoteEntry(
+        id: maxId + 1,
+        projectId: entry.projectId,
+        projectSyncId: entry.projectSyncId,
+        projectName: entry.projectName,
+        projectStageName: entry.projectStageName,
+        content: entry.content,
+        date: entry.date,
+        createdAt: entry.createdAt,
+        updatedAt: entry.updatedAt,
+      );
+    }
     entries = [...entries.where((e) => e.id != entry.id), entry];
     changes.add(null);
     return entry;
@@ -2941,4 +3567,33 @@ class _StageAssignments implements PhotoStageRepositoryPort {
         .toList();
     return entries.length;
   }
+}
+
+class _OfflineAlbum implements GalleryImportSource {
+  final path = _photo.isEmpty
+      ? File('assets/icon/app_icon.png').absolute.path
+      : _photo;
+  late List<GalleryImportAsset> items;
+  Future<void> load() async {
+    final bytes = await File(path).readAsBytes();
+    items = List.generate(
+      6,
+      (i) => GalleryImportAsset(
+        id: '$i',
+        loadThumbnail: () async => bytes,
+        loadForImport: () async =>
+            GalleryImportItem(assetId: '$i', filePath: path, capturedAt: _day),
+      ),
+    );
+  }
+
+  @override
+  Future<bool> requestAccess() async => true;
+  @override
+  Future<void> openSettings() async {}
+  @override
+  Future<List<GalleryImportAsset>> loadPage({
+    required int page,
+    required int pageSize,
+  }) async => page == 0 ? items : [];
 }

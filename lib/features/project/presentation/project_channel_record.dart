@@ -42,7 +42,7 @@ class ProjectChannelRecord extends StatelessWidget {
         heading != body &&
         !{kind, '$kind记录', '文字记录', '项目照片'}.contains(heading) &&
         (photo == null || !subtitle.split(' · ').contains(heading));
-    final radius = BorderRadius.circular(AppRadius.sm);
+    final radius = BorderRadius.circular(AppRadius.md);
 
     return Semantics(
       button: true,

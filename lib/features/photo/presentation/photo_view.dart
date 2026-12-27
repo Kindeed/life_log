@@ -1,27 +1,29 @@
+import 'package:life_log/features/project/presentation/project_plan_controller.dart';
+import 'package:life_log/features/project/presentation/project_follow_view.dart';
+import 'package:life_log/features/project/domain/entities/project_plan.dart';
+import 'dart:async';
+import 'package:life_log/features/project/application/read_project_activity.dart';
+import 'package:life_log/features/project/presentation/project_entry_panel.dart';
+import 'package:life_log/common/widgets/app_bottom_sheet.dart';
+import 'package:life_log/common/widgets/app_sheet_scaffold.dart';
+import 'package:life_log/features/photo/presentation/project_directory.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:life_log/common/theme/theme_extensions.dart';
-import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:life_log/common/layout/constrained_page.dart';
 import 'package:life_log/common/theme/app_radius.dart';
-import 'package:life_log/common/theme/app_semantic_colors.dart';
 import 'package:life_log/common/utils/formatters.dart';
 import 'package:life_log/common/widgets/app_card.dart';
 import 'package:life_log/common/widgets/app_tab_header.dart';
 import 'package:life_log/common/widgets/app_page_route.dart';
 import 'package:life_log/common/widgets/app_empty_state.dart';
-import 'package:life_log/common/widgets/app_filter_chip_bar.dart';
 import 'package:life_log/common/widgets/app_loading.dart';
 import 'package:life_log/common/widgets/app_load_failure.dart';
-import 'package:life_log/common/widgets/app_pill.dart';
 import 'package:life_log/common/widgets/app_text_field.dart';
 import 'package:life_log/core/di/service_locator.dart';
-import 'package:life_log/features/evidence/domain/entities/evidence_entry.dart';
 import 'package:life_log/features/evidence/domain/entities/evidence_entry_stats.dart';
 import 'package:life_log/features/evidence/presentation/evidence_cubit.dart';
-import 'package:life_log/features/expense/domain/entities/expense_record_entry.dart';
 import 'package:life_log/features/expense/domain/entities/expense_record_entry_stats.dart';
 import 'package:life_log/features/expense/presentation/expense_record_cubit.dart';
 import 'package:life_log/features/project/domain/entities/project_entry.dart';
@@ -39,6 +41,11 @@ class PhotoView extends StatefulWidget {
 }
 
 class _PhotoViewState extends State<PhotoView> {
+  ProjectPlanController? _plans;
+  void _planChanged() {
+    if (mounted) setState(() {});
+  }
+
   late final EvidenceCubit evidenceCubit;
   late final ExpenseRecordCubit expenseCubit;
   late final ProjectCubit projectCubit;
@@ -48,15 +55,39 @@ class _PhotoViewState extends State<PhotoView> {
   @override
   void initState() {
     super.initState();
+    if (serviceLocator.isRegistered<ProjectPlanController>()) {
+      _plans = serviceLocator<ProjectPlanController>()
+        ..addListener(_planChanged);
+    }
     evidenceCubit = serviceLocator<EvidenceCubit>()..start();
     expenseCubit = serviceLocator<ExpenseRecordCubit>()..start();
     projectCubit = serviceLocator<ProjectCubit>()..start();
     photoCubit = serviceLocator<PhotoCubit>()..start();
     _search = TextEditingController(text: photoCubit.state.searchQuery);
+    if (serviceLocator.isRegistered<ReadProjectActivity>()) {
+      final read = serviceLocator<ReadProjectActivity>();
+      _read = read;
+      for (final changes in [read.noteChanges, read.tripChanges]) {
+        _watches.add(
+          changes.listen(
+            (_) => _readActivity(),
+            onError: (Object error) {
+              if (mounted) setState(() => _activityFailed = true);
+            },
+          ),
+        );
+      }
+      unawaited(_readActivity());
+    }
   }
 
   @override
   void dispose() {
+    for (final sub in _watches) {
+      unawaited(sub.cancel());
+    }
+    _plans?.removeListener(_planChanged);
+    _plans?.dispose();
     evidenceCubit.close();
     expenseCubit.close();
     projectCubit.close();
@@ -67,11 +98,6 @@ class _PhotoViewState extends State<PhotoView> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final semantic = theme.semanticColors;
-    final textSecondary = theme.colorScheme.onSurfaceVariant;
-
     return Scaffold(
       body: SafeArea(
         child: Column(
@@ -79,7 +105,7 @@ class _PhotoViewState extends State<PhotoView> {
             ConstrainedPage(
               child: AppTabHeader(
                 title: '项目',
-                eyebrow: '现场资料与进展',
+                eyebrow: _plans == null ? '现场资料与进展' : '进度与跟进',
                 action: AppTabAction(
                   label: '创建项目',
                   icon: Icons.create_new_folder_rounded,
@@ -91,10 +117,6 @@ class _PhotoViewState extends State<PhotoView> {
               child: BlocBuilder<ProjectCubit, ProjectState>(
                 bloc: projectCubit,
                 builder: (context, projectState) {
-                  final projectsByName = <String, ProjectEntry>{};
-                  for (final project in projectState.entries) {
-                    projectsByName.putIfAbsent(project.name, () => project);
-                  }
                   return BlocBuilder<PhotoCubit, PhotoState>(
                     bloc: photoCubit,
                     builder: (context, photoState) {
@@ -124,147 +146,16 @@ class _PhotoViewState extends State<PhotoView> {
                                   photoState.failure != null ||
                                   evidenceState.failure != null ||
                                   expenseState.failure != null;
-                              final expenseRecords = expenseState.entries;
-                              final projectCount =
-                                  projectState.totalProjectCount;
-
                               if (isLoading) {
-                                return const AppLoading(label: "正在加载项目");
+                                return const AppLoading(label: '正在加载项目');
                               }
-
-                              final projects = _projectSummaries(
-                                projects: projectState.entries,
-                                photoSummaries: photoState.projectSummaries,
-                                evidence: evidenceState.entries,
-                                expenses: expenseRecords,
-                                query: photoState.searchQuery,
-                                sortMode: photoState.sortMode,
-                              );
-
-                              if (projectCount == 0 &&
-                                  projects.isEmpty &&
-                                  hasFailure) {
-                                return AppLoadFailure(
-                                  message: '暂时无法读取项目，请重试。',
-                                  onRetry: _reloadProjectOverview,
-                                );
-                              }
-                              if (projectCount == 0 && projects.isEmpty) {
-                                return const AppEmptyState(
-                                  icon: Icons.folder_open_rounded,
-                                  title: "还没有项目",
-                                  message: "使用上方「创建项目」建立项目，再添加照片和凭证。",
-                                );
-                              }
-
-                              return RefreshIndicator(
-                                onRefresh: _refreshProjectOverview,
-                                child: CustomScrollView(
-                                  key: const PageStorageKey('project-scroll'),
-                                  physics:
-                                      const AlwaysScrollableScrollPhysics(),
-                                  slivers: [
-                                    if (hasFailure)
-                                      SliverToBoxAdapter(
-                                        child: ConstrainedPage(
-                                          child: AppLoadFailure(
-                                            compact: true,
-                                            message: '部分数据未能刷新，项目汇总可能不完整。',
-                                            onRetry: _reloadProjectOverview,
-                                          ),
-                                        ),
-                                      ),
-                                    SliverToBoxAdapter(
-                                      child: ConstrainedPage(
-                                        child: _ProjectOverview(
-                                          controller: _search,
-                                          matches: projects.length,
-                                          searching: photoState.searchQuery
-                                              .trim()
-                                              .isNotEmpty,
-                                          photoCount:
-                                              photoState.totalPhotoCount,
-                                          projectCount: projectCount,
-                                          expenseRecords: expenseRecords,
-                                          semantic: semantic,
-                                          textSecondary: textSecondary,
-                                          sortMode: photoState.sortMode,
-                                          onSearchChanged:
-                                              photoCubit.updateSearch,
-                                          onSortModeChanged:
-                                              photoCubit.setSortMode,
-                                        ),
-                                      ),
-                                    ),
-                                    if (projects.isEmpty)
-                                      SliverFillRemaining(
-                                        hasScrollBody: false,
-                                        child: Center(
-                                          child: Text(
-                                            "没有匹配的项目",
-                                            style: TextStyle(
-                                              color: textSecondary,
-                                              fontSize: 14.sp,
-                                            ),
-                                          ),
-                                        ),
-                                      )
-                                    else
-                                      SliverPadding(
-                                        padding: const EdgeInsets.fromLTRB(
-                                          22,
-                                          10,
-                                          22,
-                                          28,
-                                        ),
-                                        sliver: SliverList.separated(
-                                          itemCount: projects.length,
-                                          separatorBuilder: (_, _) =>
-                                              SizedBox(height: 12.h),
-                                          itemBuilder: (context, index) {
-                                            final project = projects[index];
-                                            final projectEvidence =
-                                                evidenceState.entriesForProject(
-                                                  project.name,
-                                                );
-                                            final projectExpenses =
-                                                expenseRecords
-                                                    .where(
-                                                      (record) =>
-                                                          record.projectName ==
-                                                          project.name,
-                                                    )
-                                                    .toList();
-                                            return ConstrainedPage(
-                                              child: _ProjectCard(
-                                                key: ValueKey(
-                                                  'project-card-${project.name}',
-                                                ),
-                                                summary: project,
-                                                project:
-                                                    projectsByName[project
-                                                        .name],
-                                                evidenceItems: projectEvidence,
-                                                expenseCount:
-                                                    projectExpenses.length,
-                                                pendingAmounts: projectEvidence
-                                                    .pendingAmountsByCurrency,
-                                                expenseTotals: projectExpenses
-                                                    .totalAmountsByCurrency,
-                                                isDark: isDark,
-                                                semantic: semantic,
-                                                textSecondary: textSecondary,
-                                                onTap: () =>
-                                                    _openProjectGallery(
-                                                      project.name,
-                                                    ),
-                                              ),
-                                            );
-                                          },
-                                        ),
-                                      ),
-                                  ],
-                                ),
+                              return _directory(
+                                context,
+                                projectState,
+                                photoState,
+                                evidenceState,
+                                expenseState,
+                                hasFailure,
                               );
                             },
                           );
@@ -281,8 +172,353 @@ class _PhotoViewState extends State<PhotoView> {
     );
   }
 
+  DirectoryOrder _order = DirectoryOrder.activity;
+  DirectoryScope _scope = DirectoryScope.all;
+  final _watches = <StreamSubscription<void>>[];
+  ReadProjectActivity? _read;
+  ProjectActivity _activity = const ProjectActivity();
+  Object? _identity;
+  bool _activityFailed = false;
+  int _revision = 0;
+  ProjectDirectory? _cache;
+  Object? _sources;
+
+  Future<void> _readActivity() async {
+    final read = _read;
+    if (read == null) return;
+    final revision = ++_revision;
+    try {
+      final token = read.identity;
+      final data = await read();
+      if (!mounted || _revision != revision || token != read.identity) return;
+      setState(() {
+        _activity = data;
+        _identity = token;
+        _activityFailed = false;
+      });
+    } catch (_) {
+      if (mounted && _revision == revision) {
+        setState(() {
+          _activityFailed = true;
+          _activity = const ProjectActivity();
+        });
+      }
+    }
+  }
+
+  void _sort(DirectoryOrder order) {
+    setState(() => _order = order);
+    photoCubit.setSortMode(switch (order) {
+      DirectoryOrder.count => PhotoProjectSortMode.count,
+      DirectoryOrder.name => PhotoProjectSortMode.name,
+      _ => PhotoProjectSortMode.recent,
+    });
+  }
+
+  void _clear() {
+    _search.clear();
+    photoCubit.updateSearch('');
+    setState(() => _scope = DirectoryScope.all);
+  }
+
+  Widget _directory(
+    BuildContext context,
+    ProjectState projects,
+    PhotoState photos,
+    EvidenceState evidence,
+    ExpenseRecordState costs,
+    bool hasFailure,
+  ) {
+    final activity = _read?.identity == _identity
+        ? _activity
+        : const ProjectActivity();
+    final sources = (
+      projects.entries,
+      photos.entries,
+      evidence.entries,
+      costs.entries,
+      activity,
+    );
+    if (_sources != sources) {
+      _cache = ProjectDirectory(
+        projects: projects.entries,
+        photos: photos.entries,
+        expenses: costs.entries,
+        evidence: evidence.entries,
+        activity: activity,
+      );
+      _sources = sources;
+    }
+    final directory = _cache!;
+    final result = directory.query(photos.searchQuery, _scope, _order);
+    final error = hasFailure || _activityFailed;
+    final filtered =
+        photos.searchQuery.isNotEmpty || _scope != DirectoryScope.all;
+    if (directory.rows.isEmpty && error) {
+      return AppLoadFailure(
+        message: '暂时无法读取项目，请重试。',
+        onRetry: _reloadProjectOverview,
+      );
+    }
+    Widget summary() => AppCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            formatMoneyTotals(
+              costs.entries.totalAmountsByCurrency,
+              separator: '\n',
+            ),
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '${projects.entries.length} 个项目 · ${photos.totalPhotoCount} 张照片 · 不随筛选变化',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 8),
+          const Text('可搜索项目名、阶段或 #编号。最近活动按业务日期排列，最近录入按新增时间排列，缺失时使用业务日期。'),
+        ],
+      ),
+    );
+    Future<void> showSpending() => showAppBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) =>
+          AppSheetScaffold(title: '全部支出汇总', scrollable: true, child: summary()),
+    );
+    return RefreshIndicator(
+      onRefresh: _refreshProjectOverview,
+      child: CustomScrollView(
+        key: const PageStorageKey('project-scroll'),
+        physics: const AlwaysScrollableScrollPhysics(),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        slivers: [
+          if (error)
+            SliverToBoxAdapter(
+              child: ConstrainedPage(
+                child: AppLoadFailure(
+                  compact: true,
+                  message: '部分数据未能刷新，项目汇总可能不完整。',
+                  onRetry: _reloadProjectOverview,
+                ),
+              ),
+            ),
+          SliverToBoxAdapter(
+            child: ConstrainedPage(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (_plans != null) ...[
+                      Row(
+                        children: [
+                          Expanded(
+                            child: FollowEntry(
+                              controller: _plans!,
+                              projects: projectCubit,
+                              open: (p) =>
+                                  _openProjectGallery(p.name, createdId: p.id),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          IconButton.filledTonal(
+                            tooltip: '全部支出汇总',
+                            icon: const Icon(Icons.pie_chart_outline_rounded),
+                            onPressed: showSpending,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    AppTextField(
+                      controller: _search,
+                      hintText: _plans == null ? '搜索项目' : '搜索项目名、阶段或编号',
+                      onChanged: photoCubit.updateSearch,
+                      textInputAction: TextInputAction.search,
+                      prefixIcon: const Icon(Icons.search_rounded),
+                      suffixIcon: photos.searchQuery.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: '清除搜索',
+                              icon: const Icon(Icons.close_rounded),
+                              onPressed: () {
+                                _search.clear();
+                                photoCubit.updateSearch('');
+                              },
+                            ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _Menu<DirectoryScope>(
+                            title: '项目范围',
+                            icon: Icons.tune_rounded,
+                            value: _scope,
+                            values: DirectoryScope.values,
+                            label: (v) => v.label,
+                            onChanged: (scope) =>
+                                setState(() => _scope = scope),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _Menu<DirectoryOrder>(
+                            title: '排序依据',
+                            icon: Icons.sort_rounded,
+                            value: _order,
+                            values: DirectoryOrder.values,
+                            label: (v) => v.label,
+                            onChanged: _sort,
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (_plans != null && filtered)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          '匹配 ${result.length} / ${directory.rows.length} 项',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                    if (_plans == null)
+                      ExpansionTile(
+                        key: const PageStorageKey('project-spending-summary'),
+                        tilePadding: EdgeInsets.zero,
+                        shape: const Border(),
+                        collapsedShape: const Border(),
+                        dense: true,
+                        title: Wrap(
+                          spacing: 12,
+                          runSpacing: 4,
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            ProjectModeTransition(
+                              child: Text(
+                                '匹配 ${result.length} / ${directory.rows.length} 项',
+                                key: ValueKey(result.length),
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ),
+                            Text(
+                              '全部支出汇总',
+                              style: Theme.of(context).textTheme.labelLarge
+                                  ?.copyWith(
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.primary,
+                                  ),
+                            ),
+                          ],
+                        ),
+                        children: [summary(), const SizedBox(height: 12)],
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (result.isEmpty)
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (directory.rows.isEmpty)
+                      const AppEmptyState(
+                        icon: Icons.folder_open_rounded,
+                        title: '还没有项目',
+                        message: '使用上方「创建项目」建立项目，再添加照片和凭证。',
+                      )
+                    else ...[
+                      const Text('没有匹配的项目'),
+                      TextButton(
+                        onPressed: _clear,
+                        child: const Text('清除搜索和筛选'),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            )
+          else
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 28),
+              sliver: SliverList.separated(
+                itemCount: result.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 8),
+                itemBuilder: (context, index) {
+                  final row = result[index];
+                  return ConstrainedPage(
+                    child: _ProjectCard(
+                      key: ValueKey(
+                        'project-card-${row.project?.id ?? '${row.ambiguous}:${row.name}'}',
+                      ),
+                      row: row,
+                      plan: row.project != null && _plans?.ready == true
+                          ? _plans!.plan(row.project!)
+                          : null,
+                      order: _order,
+                      onOpen: (pending) {
+                        FocusScope.of(context).unfocus();
+                        if (row.ambiguous) {
+                          _review(row);
+                          return;
+                        }
+                        _openProjectGallery(
+                          row.name,
+                          createdId: row.project?.id,
+                          openPending: pending,
+                        );
+                      },
+                    ),
+                  );
+                },
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  void _review(DirectoryRow row) {
+    final events = row.review.toList()..sort((a, b) => b.compare(a));
+    showAppBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => AppSheetScaffold(
+        title: '核对历史记录',
+        scrollable: true,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ProjectContextBar(
+              label: row.name,
+              icon: Icons.link_off_rounded,
+              detail: '关联编号失效或存在同名项目。以下资料仅供查看，未分配给任一项目。',
+            ),
+            for (final e in events)
+              ListTile(
+                title: Text('${e.type} · ${e.detail}'),
+                subtitle: Text('${formatDateYmd(e.date)} · #${e.id}'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _refreshProjectOverview() async {
     await Future.wait([
+      if (_plans != null) _plans!.reload(),
+      _readActivity(),
       photoCubit.loadEntries(),
       projectCubit.loadEntries(),
       evidenceCubit.loadEntries(),
@@ -291,6 +527,8 @@ class _PhotoViewState extends State<PhotoView> {
   }
 
   void _reloadProjectOverview() {
+    unawaited(_plans?.reload());
+    unawaited(_readActivity());
     photoCubit.loadEntries();
     projectCubit.loadEntries();
     evidenceCubit.loadEntries();
@@ -300,24 +538,42 @@ class _PhotoViewState extends State<PhotoView> {
   void _openCreateProjectSheet() {
     showCreateProjectSheet(
       context,
-      onCreated: (project) async {
-        await photoCubit.loadEntries();
-        await projectCubit.loadEntries();
-        await evidenceCubit.loadEntries();
-        await expenseCubit.loadEntries();
-        if (!mounted) return;
-        await _openProjectGallery(project.name);
-      },
+      existing: () => projectCubit.state.entries,
+      onCreated: (project) => _enterCreated(project, false),
+      onAddFirst: (project) => _enterCreated(project, true),
     );
   }
 
-  Future<void> _openProjectGallery(String projectName) {
+  Future<void> _enterCreated(ProjectEntry project, bool addFirst) async {
+    await Future.wait([
+      photoCubit.loadEntries(),
+      projectCubit.loadEntries(),
+      evidenceCubit.loadEntries(),
+      expenseCubit.loadEntries(),
+    ]);
+    if (!mounted) return;
+    await _openProjectGallery(
+      project.name,
+      createdId: project.id,
+      addFirst: addFirst,
+    );
+  }
+
+  Future<void> _openProjectGallery(
+    String projectName, {
+    int? createdId,
+    bool addFirst = false,
+    bool openPending = false,
+  }) {
     return Navigator.of(context).push<void>(
       appPageRoute<void>(
         context,
         ProjectDetailView(
           projectName: projectName,
-          projectId: projectCubit.state.entryNamed(projectName)?.id,
+          projectId:
+              createdId ?? projectCubit.state.entryNamed(projectName)?.id,
+          addFirst: addFirst,
+          openPending: openPending,
           projectCubit: projectCubit,
           photoCubit: photoCubit,
           evidenceCubit: evidenceCubit,
@@ -326,432 +582,282 @@ class _PhotoViewState extends State<PhotoView> {
       ),
     );
   }
-
-  List<PhotoProjectSummary> _projectSummaries({
-    required List<ProjectEntry> projects,
-    required List<PhotoProjectSummary> photoSummaries,
-    required List<EvidenceEntry> evidence,
-    required List<ExpenseRecordEntry> expenses,
-    required String query,
-    required PhotoProjectSortMode sortMode,
-  }) {
-    final names = <String>{};
-    names.addAll(projects.map((project) => project.name));
-    final summariesByName = <String, PhotoProjectSummary>{};
-    for (final summary in photoSummaries) {
-      // PhotoState's fallback Default group can contain legacy unassigned
-      // photos. Keep this overview's explicit project relationship unchanged.
-      if (summary.name != 'Default' ||
-          !summary.photos.any((photo) => photo.projectName == null)) {
-        summariesByName[summary.name] = summary;
-        continue;
-      }
-      final assigned = summary.photos
-          .where((photo) => photo.projectName == summary.name)
-          .toList();
-      if (assigned.isEmpty) continue;
-      summariesByName[summary.name] = PhotoProjectSummary(
-        name: summary.name,
-        photos: assigned,
-        latestPhoto: assigned.first,
-        deviceCount: assigned
-            .map((photo) => photo.deviceName)
-            .whereType<String>()
-            .where((name) => name.trim().isNotEmpty)
-            .toSet()
-            .length,
-        untitledCount: assigned
-            .where((photo) => photo.description?.trim().isNotEmpty != true)
-            .length,
-      );
-    }
-    names.addAll(summariesByName.keys);
-    names.addAll(evidence.map((item) => item.projectName));
-    names.addAll(
-      expenses
-          .map((record) => record.projectName)
-          .whereType<String>()
-          .where((name) => name.trim().isNotEmpty),
-    );
-
-    final lowerQuery = query.trim().toLowerCase();
-    final summaries = names
-        .where(
-          (name) =>
-              lowerQuery.isEmpty || name.toLowerCase().contains(lowerQuery),
-        )
-        .map((name) {
-          return summariesByName[name] ??
-              PhotoProjectSummary(
-                name: name,
-                photos: const [],
-                latestPhoto: null,
-                deviceCount: 0,
-                untitledCount: 0,
-              );
-        })
-        .toList();
-
-    switch (sortMode) {
-      case PhotoProjectSortMode.recent:
-        summaries.sort((a, b) {
-          final byDate = (b.latestPhoto?.createdAt ?? DateTime(0)).compareTo(
-            a.latestPhoto?.createdAt ?? DateTime(0),
-          );
-          return byDate == 0 ? a.name.compareTo(b.name) : byDate;
-        });
-        break;
-      case PhotoProjectSortMode.count:
-        summaries.sort((a, b) {
-          final countCompare = b.photoCount.compareTo(a.photoCount);
-          if (countCompare != 0) return countCompare;
-          return a.name.compareTo(b.name);
-        });
-        break;
-      case PhotoProjectSortMode.name:
-        summaries.sort((a, b) => a.name.compareTo(b.name));
-        break;
-    }
-    return summaries;
-  }
 }
 
-class _ProjectOverview extends StatelessWidget {
-  final TextEditingController controller;
-  final int matches;
-  final bool searching;
-  final int projectCount;
-  final int photoCount;
-  final List<ExpenseRecordEntry> expenseRecords;
-  final AppSemanticColors semantic;
-  final Color textSecondary;
-  final PhotoProjectSortMode sortMode;
-  final ValueChanged<String> onSearchChanged;
-  final ValueChanged<PhotoProjectSortMode> onSortModeChanged;
-
-  const _ProjectOverview({
-    required this.controller,
-    required this.matches,
-    required this.searching,
-    required this.projectCount,
-    required this.photoCount,
-    required this.expenseRecords,
-    required this.semantic,
-    required this.textSecondary,
-    required this.sortMode,
-    required this.onSearchChanged,
-    required this.onSortModeChanged,
+class _Menu<T> extends StatelessWidget {
+  final String title;
+  final IconData icon;
+  final T value;
+  final List<T> values;
+  final String Function(T) label;
+  final ValueChanged<T> onChanged;
+  const _Menu({
+    required this.title,
+    required this.icon,
+    required this.value,
+    required this.values,
+    required this.label,
+    required this.onChanged,
   });
-
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(22, 8, 22, 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          AppTextField(
-            controller: controller,
-            onChanged: onSearchChanged,
-            hintText: "搜索项目",
-            prefixIcon: Icon(Icons.search_rounded, color: textSecondary),
-          ),
-          SizedBox(height: 10.h),
-          AppFilterChipBar<PhotoProjectSortMode>(
-            value: sortMode,
-            columns: 3,
-            onChanged: onSortModeChanged,
-            items: const [
-              AppFilterChipItem(
-                value: PhotoProjectSortMode.recent,
-                label: "最近照片",
-                icon: Icons.schedule_rounded,
-              ),
-              AppFilterChipItem(
-                value: PhotoProjectSortMode.count,
-                label: "照片数",
-                icon: Icons.photo_library_rounded,
-              ),
-              AppFilterChipItem(
-                value: PhotoProjectSortMode.name,
-                label: "名称",
-                icon: Icons.sort_by_alpha_rounded,
-              ),
-            ],
-          ),
-
-          const SizedBox(height: 8),
-          if (searching)
-            Text(
-              '匹配 $matches 项',
-              style: Theme.of(context).textTheme.labelLarge,
+    final theme = Theme.of(context);
+    return Material(
+      color: theme.colorScheme.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(AppRadius.md),
+      clipBehavior: Clip.antiAlias,
+      child: PopupMenuButton<T>(
+        tooltip: title,
+        initialValue: value,
+        onSelected: onChanged,
+        position: PopupMenuPosition.under,
+        popUpAnimationStyle: MediaQuery.disableAnimationsOf(context)
+            ? AnimationStyle.noAnimation
+            : null,
+        itemBuilder: (_) => [
+          for (final option in values)
+            CheckedPopupMenuItem<T>(
+              value: option,
+              checked: option == value,
+              child: Text(label(option)),
             ),
-          ExpansionTile(
-            tilePadding: EdgeInsets.zero,
-            shape: const Border(),
-            collapsedShape: const Border(),
-            leading: Icon(
-              Icons.account_balance_wallet_outlined,
-              color: semantic.expense,
-            ),
-            title: Text(
-              '全部支出汇总',
-              style: Theme.of(context).textTheme.titleSmall,
-            ),
-            children: [
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  formatMoneyTotals(
-                    expenseRecords.totalAmountsByCurrency,
-                    separator: '\n',
-                  ),
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  '$projectCount 个项目 · $photoCount 张照片 · 不随搜索变化',
-                  style: Theme.of(
-                    context,
-                  ).textTheme.bodySmall?.copyWith(color: textSecondary),
-                ),
-              ),
-              const SizedBox(height: 12),
-            ],
-          ),
         ],
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Row(
+              children: [
+                if (MediaQuery.textScalerOf(context).scale(14) < 20) ...[
+                  Icon(icon, size: 18, color: theme.colorScheme.primary),
+                  const SizedBox(width: 8),
+                ],
+                Expanded(
+                  child: ProjectModeTransition(
+                    child: Text(
+                      label(value),
+                      key: ValueKey(value),
+                      style: theme.textTheme.labelLarge,
+                    ),
+                  ),
+                ),
+                const Icon(Icons.expand_more_rounded, size: 18),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
 }
 
 class _ProjectCard extends StatelessWidget {
-  final PhotoProjectSummary summary;
-  final ProjectEntry? project;
-  final List<EvidenceEntry> evidenceItems;
-  final int expenseCount;
-  final Map<String, double> pendingAmounts;
-  final Map<String, double> expenseTotals;
-  final bool isDark;
-  final AppSemanticColors semantic;
-  final Color textSecondary;
-  final VoidCallback onTap;
-
+  final ProjectPlan? plan;
+  final DirectoryRow row;
+  final DirectoryOrder order;
+  final ValueChanged<bool> onOpen;
   const _ProjectCard({
     super.key,
-    required this.summary,
-    required this.project,
-    required this.evidenceItems,
-    required this.expenseCount,
-    required this.pendingAmounts,
-    required this.expenseTotals,
-    required this.isDark,
-    required this.semantic,
-    required this.textSecondary,
-    required this.onTap,
+    this.plan,
+    required this.row,
+    required this.order,
+    required this.onOpen,
   });
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final stageCount = project?.stageNames
-        .map((name) => name.trim())
-        .where((name) => name.isNotEmpty)
-        .toSet()
-        .length;
+    final colors = theme.colorScheme;
+    final p = row.project;
+    final stages =
+        p?.stageNames
+            .map((name) => name.trim().toLowerCase())
+            .where((n) => n.isNotEmpty)
+            .toSet()
+            .length ??
+        0;
+    final summary = row.preview(order);
+    final activePlan = plan;
+    final compact = MediaQuery.textScalerOf(context).scale(14) < 20;
+    final showStage =
+        activePlan == null ||
+        activePlan.current != null ||
+        activePlan.finished > 0;
+    final next = activePlan?.open.firstOrNull;
+    final stageLabel =
+        activePlan?.current ??
+        (activePlan != null && activePlan.finished > 0
+            ? '已完成 ${activePlan.finished}/$stages'
+            : stages == 0
+            ? '阶段未设置'
+            : '已设 $stages 个阶段');
+
+    final secondary = theme.textTheme.bodySmall?.copyWith(
+      color: colors.onSurfaceVariant,
+    );
+    final cover = p?.localCoverPath ?? p?.coverImagePath ?? row.cover?.filePath;
+    final date = row.time(order);
+    final folder = Icon(
+      row.ambiguous
+          ? Icons.link_off_rounded
+          : p?.status == ProjectEntryStatus.archived
+          ? Icons.archive_outlined
+          : Icons.folder_outlined,
+      color: colors.onSecondaryContainer,
+    );
+    final due = row.evidence.pendingAmountsByCurrency;
+    final totals = row.expenses.totalAmountsByCurrency;
+    final details = [
+      if (row.photos.isNotEmpty) '${row.photos.length} 张照片',
+      if (row.evidence.isNotEmpty) '${row.evidence.length} 份凭证',
+      if (row.expenses.isNotEmpty) '${row.expenses.length} 笔支出',
+    ];
     return AppCard(
-      onTap: onTap,
-      padding: EdgeInsets.all(10.w),
-      child: Row(
+      onTap: () => onOpen(false),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      radius: AppRadius.md,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _ProjectCover(summary: summary, isDark: isDark),
-          SizedBox(width: 12.w),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+          Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(AppRadius.sm),
+                child: ColoredBox(
+                  color: colors.secondaryContainer,
+                  child: SizedBox.square(
+                    dimension: 48,
+                    child: cover == null
+                        ? folder
+                        : Image.file(
+                            File(cover),
+                            cacheWidth:
+                                (48 * MediaQuery.devicePixelRatioOf(context))
+                                    .ceil(),
+                            frameBuilder: (_, child, frame, _) =>
+                                frame == null ? folder : child,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) => folder,
+                          ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      row.name,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        if (p != null) ...[
+                          Text('#${p.id}', style: secondary),
+                          ProjectStatusBadge(status: p.status),
+                          if (compact && showStage)
+                            Text(stageLabel, style: secondary),
+                        ] else
+                          Text(
+                            row.ambiguous ? '归属待核对 · 只读' : '历史资料',
+                            style: secondary,
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              Icon(Icons.chevron_right_rounded, color: colors.onSurfaceVariant),
+            ],
+          ),
+          const SizedBox(height: 4),
+          if (summary != null)
+            Text(
+              '${summary.noteStage?.trim().isNotEmpty == true ? summary.noteStage!.trim() : summary.type} · ${summary.detail}',
+              maxLines: compact ? 1 : 2,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodyMedium,
+            )
+          else if (next != null && row.latest == null)
+            Text(
+              '下一步 · ${next.title}',
+              maxLines: compact ? 1 : 2,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodyMedium,
+            )
+          else
+            Text(row.latest == null ? '暂无记录' : '暂无照片', style: secondary),
+          if (date != null ||
+              (details.isNotEmpty && activePlan == null) ||
+              activePlan?.open.isNotEmpty == true ||
+              (!compact && p != null && showStage))
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        summary.name,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    Icon(
-                      Icons.chevron_right_rounded,
-                      color: textSecondary,
-                      size: 22.sp,
-                    ),
-                  ],
-                ),
-                if (project != null) ...[
-                  SizedBox(height: 6.h),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      ProjectStatusBadge(status: project!.status),
-                      Text(
-                        stageCount == 0 ? '阶段未设置' : '已设 $stageCount 个阶段',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: textSecondary,
-                        ),
-                      ),
-                    ],
+                if (date != null)
+                  Text(
+                    '${order == DirectoryOrder.entered
+                        ? '录入'
+                        : summary?.type == '照片'
+                        ? '最近照片'
+                        : '活动'} ${formatDateYmd(date)}',
+                    style: secondary,
                   ),
-                ],
-                SizedBox(height: 6.h),
-                Text(
-                  summary.latestPhoto == null
-                      ? [
-                          if (evidenceItems.isNotEmpty)
-                            '${evidenceItems.length} 份凭证',
-                          if (expenseCount > 0) '$expenseCount 笔支出',
-                          if (evidenceItems.isEmpty && expenseCount == 0)
-                            '尚未添加照片或账目',
-                        ].join(' · ')
-                      : '最近照片 ${_formatDate(summary.latestPhoto!.createdAt)}',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: textSecondary,
-                  ),
-                ),
-                SizedBox(height: 12.h),
-                Wrap(
-                  spacing: 6.w,
-                  runSpacing: 6.h,
-                  children: [
-                    if (summary.photoCount > 0)
-                      AppPill(
-                        icon: Icons.photo_outlined,
-                        label: "${summary.photoCount} 张",
-                        color: semantic.project,
-                      ),
-                    if (evidenceItems.isNotEmpty)
-                      AppPill(
-                        icon: Icons.receipt_long_rounded,
-                        label: "${evidenceItems.length} 份",
-                        color: semantic.expense,
-                      ),
-                    for (final amount in pendingAmounts.entries)
-                      if (amount.value > 0)
-                        AppPill(
-                          icon: Icons.payments_rounded,
-                          label:
-                              '待报销 ${formatMoney(amount.value, currency: amount.key)}',
-                          color: semantic.warning,
-                        ),
-                    for (final amount in expenseTotals.entries)
-                      if (amount.value > 0)
-                        AppPill(
-                          icon: Icons.account_balance_wallet_rounded,
-                          label:
-                              '支出 ${formatMoney(amount.value, currency: amount.key)}',
-                          color: semantic.expense,
-                        ),
-                    if (summary.deviceCount > 0)
-                      AppPill(
-                        icon: Icons.devices_rounded,
-                        label: "${summary.deviceCount} 台",
-                        color: semantic.stats,
-                      ),
-                    if (summary.untitledCount > 0)
-                      AppPill(
-                        icon: Icons.edit_note_rounded,
-                        label: "${summary.untitledCount} 未命名",
-                        color: semantic.warning,
-                      ),
-                  ],
-                ),
+                if (!compact && p != null && showStage)
+                  Text(stageLabel, style: secondary),
+                if (activePlan != null && activePlan.open.isNotEmpty)
+                  Text(
+                    '${activePlan.open.length} 项待办',
+                    style: secondary?.copyWith(color: colors.primary),
+                  )
+                else if (details.isNotEmpty && activePlan == null)
+                  Text(details.join(' · '), style: secondary),
               ],
             ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  String _formatDate(DateTime date) {
-    final local = date.toLocal();
-    final month = local.month.toString().padLeft(2, '0');
-    final day = local.day.toString().padLeft(2, '0');
-    final hour = local.hour.toString().padLeft(2, '0');
-    final minute = local.minute.toString().padLeft(2, '0');
-    return '$month.$day $hour:$minute';
-  }
-}
-
-class _ProjectCover extends StatelessWidget {
-  final PhotoProjectSummary summary;
-  final bool isDark;
-
-  const _ProjectCover({required this.summary, required this.isDark});
-
-  @override
-  Widget build(BuildContext context) {
-    final photos = summary.photos.take(4).toList();
-    final physicalWidth = (98.w * MediaQuery.devicePixelRatioOf(context))
-        .ceil();
-
-    return SizedBox(
-      width: photos.isEmpty ? 52.w : 88.w,
-      height: photos.isEmpty ? 52.w : 88.w,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        child: photos.isEmpty
-            ? Container(
-                color: Theme.of(context).colorScheme.surfaceContainerLow,
-                child: Icon(
-                  Icons.folder_open_rounded,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  size: 32.sp,
-                ),
-              )
-            : photos.length == 1
-            ? Image.file(
-                File(photos.first.filePath),
-                cacheWidth: physicalWidth,
-                fit: BoxFit.cover,
-                errorBuilder: (_, _, _) => Container(
-                  color: Theme.of(context).colorScheme.surfaceContainerLow,
-                  child: Icon(
-                    Icons.broken_image_outlined,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              )
-            : GridView.builder(
-                physics: const NeverScrollableScrollPhysics(),
-                padding: EdgeInsets.zero,
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 2,
-                  crossAxisSpacing: 1,
-                  mainAxisSpacing: 1,
-                ),
-                itemCount: photos.length,
-                itemBuilder: (context, index) {
-                  return Image.file(
-                    File(photos[index].filePath),
-                    cacheWidth: (physicalWidth / 2).ceil(),
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, _, _) => Container(
-                      color: Theme.of(context).colorScheme.surfaceContainerLow,
-                      child: Icon(
-                        Icons.broken_image_outlined,
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
+          if ((totals.isNotEmpty && activePlan == null) || row.pending > 0) ...[
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 12,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (row.pending > 0)
+                  TextButton(
+                    key: ValueKey('pending-${p?.id ?? row.name}'),
+                    onPressed: () => onOpen(true),
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      backgroundColor: colors.primaryContainer,
+                      foregroundColor: colors.onPrimaryContainer,
+                      minimumSize: const Size(48, 48),
                     ),
-                  );
-                },
-              ),
+                    child: Text(
+                      [
+                        if (due.isNotEmpty)
+                          '待报销 ${formatMoneyTotals(due, separator: ' · ')}',
+                        if (due.isEmpty) '待报销 ${row.pending} 份',
+                        if (row.missingAmount > 0) '${row.missingAmount} 份未填金额',
+                      ].join(' · '),
+                    ),
+                  ),
+                if (activePlan == null &&
+                    (!compact || row.pending == 0 || totals.length > 1))
+                  for (final e in totals.entries)
+                    Text(
+                      '支出 ${formatMoney(e.value, currency: e.key)}',
+                      style: secondary,
+                    ),
+              ],
+            ),
+          ],
+        ],
       ),
     );
   }

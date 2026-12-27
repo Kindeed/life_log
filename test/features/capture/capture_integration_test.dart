@@ -530,7 +530,8 @@ void main() {
       // 验证以新增模式打开凭证编辑器（标题为添加凭证）
       expect(find.byType(EvidenceEditorSheet), findsOneWidget);
       expect(find.text('添加凭证'), findsOneWidget);
-      expect(find.text('办公用品采购'), findsOneWidget);
+      expect(find.text('办公用品采购'), findsNWidgets(2));
+      expect(find.widgetWithText(TextField, '办公用品采购'), findsOneWidget);
     });
 
     testWidgets('已有凭证编辑崩溃恢复协调：以已有记录模式打开 (彻底闭环 U290)', (tester) async {

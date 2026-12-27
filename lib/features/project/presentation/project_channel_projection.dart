@@ -28,6 +28,7 @@ class ProjectChannelProjectionCache {
     required List<ProjectNoteEntry> notes,
     required String? stage,
     required String type,
+    bool exactIdentityOnly = false,
   }) {
     final key = _SourceKey(
       accountGeneration,
@@ -38,6 +39,7 @@ class ProjectChannelProjectionCache {
       expenses,
       trips,
       notes,
+      exactIdentityOnly,
     );
     if (_sourceKey != key) {
       _sourceKey = key;
@@ -49,6 +51,7 @@ class ProjectChannelProjectionCache {
         expenses: expenses,
         trips: trips,
         notes: notes,
+        exactIdentityOnly: exactIdentityOnly,
       );
       _projection = null;
     }
@@ -83,6 +86,10 @@ class ProjectChannelProjection {
       months = _directory(sources.records, stage, type);
 
   List<ExpenseRecordEntry> get allExpenses => _sources.expenses;
+  List<PhotoEntry> get allPhotos => _sources.photos;
+  List<EvidenceEntry> get allEvidence => _sources.evidence;
+  List<WorkLogEntry> get allTrips => _sources.trips;
+  List<ProjectNoteEntry> get allNotes => _sources.notes;
   List<ProjectStageSummary> get stageSummaries => _sources.stageSummaries;
 
   static List<T> _atStage<T>(
@@ -222,9 +229,12 @@ class _ProjectSources {
     required List<ExpenseRecordEntry> expenses,
     required List<WorkLogEntry> trips,
     required List<ProjectNoteEntry> notes,
+    required bool exactIdentityOnly,
   }) : photos = _sorted(
          photos.where(
-           (e) => scope.contains(name: e.projectName, id: e.projectId),
+           (e) => exactIdentityOnly
+               ? projectRecordMatchesExactly(scope: scope, id: e.projectId)
+               : scope.contains(name: e.projectName, id: e.projectId),
          ),
          (a, b) => (b.capturedAt ?? b.createdAt).compareTo(
            a.capturedAt ?? a.createdAt,
@@ -232,27 +242,58 @@ class _ProjectSources {
        ),
        evidence = _sorted(
          evidence.where(
-           (e) => scope.contains(
-             name: e.projectName,
-             id: e.projectId,
-             syncId: e.projectSyncId,
-           ),
+           (e) => exactIdentityOnly
+               ? projectRecordMatchesExactly(
+                   scope: scope,
+                   id: e.projectId,
+                   syncId: e.projectSyncId,
+                 )
+               : scope.contains(
+                   name: e.projectName,
+                   id: e.projectId,
+                   syncId: e.projectSyncId,
+                 ),
          ),
          (a, b) => b.evidenceDate.compareTo(a.evidenceDate),
        ),
        expenses = _sorted(
          expenses.where(
-           (e) => scope.contains(
-             name: e.projectName,
-             id: e.projectId,
-             syncId: e.projectSyncId,
-           ),
+           (e) => exactIdentityOnly
+               ? projectRecordMatchesExactly(
+                   scope: scope,
+                   id: e.projectId,
+                   syncId: e.projectSyncId,
+                 )
+               : scope.contains(
+                   name: e.projectName,
+                   id: e.projectId,
+                   syncId: e.projectSyncId,
+                 ),
          ),
          (a, b) => b.expenseDate.compareTo(a.expenseDate),
        ),
-       // These two Cubits already read the exact project scope.
-       trips = trips,
-       notes = notes {
+       trips = exactIdentityOnly
+           ? List.unmodifiable(
+               trips.where(
+                 (e) => projectRecordMatchesExactly(
+                   scope: scope,
+                   id: e.projectId,
+                   syncId: e.projectSyncId,
+                 ),
+               ),
+             )
+           : trips,
+       notes = exactIdentityOnly
+           ? List.unmodifiable(
+               notes.where(
+                 (e) => projectRecordMatchesExactly(
+                   scope: scope,
+                   id: e.projectId,
+                   syncId: e.projectSyncId,
+                 ),
+               ),
+             )
+           : notes {
     stageSummaries = List.unmodifiable(
       projectStageSummaries(
         definitions: stageNames,
@@ -290,6 +331,7 @@ class _SourceKey {
   final int generation;
   final ProjectRecordScope scope;
   final List<Object> snapshots;
+  final bool exactIdentityOnly;
   _SourceKey(
     this.generation,
     this.scope,
@@ -299,13 +341,15 @@ class _SourceKey {
     Object expenses,
     Object trips,
     Object notes,
+    this.exactIdentityOnly,
   ) : snapshots = [stages, photos, evidence, expenses, trips, notes];
 
   @override
   bool operator ==(Object other) {
     if (other is! _SourceKey ||
         generation != other.generation ||
-        scope != other.scope) {
+        scope != other.scope ||
+        exactIdentityOnly != other.exactIdentityOnly) {
       return false;
     }
     for (var i = 0; i < snapshots.length; i++) {
@@ -318,6 +362,22 @@ class _SourceKey {
   int get hashCode => Object.hash(
     generation,
     scope,
+    exactIdentityOnly,
     Object.hashAll(snapshots.map(identityHashCode)),
   );
+}
+
+/// Exact local ID or synced identity. Never falls back to a display name.
+bool projectRecordMatchesExactly({
+  required ProjectRecordScope scope,
+  int? id,
+  String? syncId,
+}) {
+  final scopeSyncId = scope.syncId?.trim();
+  final recordSyncId = syncId?.trim();
+  if (recordSyncId?.isNotEmpty == true && scopeSyncId?.isNotEmpty == true) {
+    return recordSyncId == scopeSyncId;
+  }
+  if (id != null) return scope.id != null && id == scope.id;
+  return false;
 }
