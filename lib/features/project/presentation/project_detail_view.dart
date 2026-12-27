@@ -466,7 +466,7 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
                                               .length,
                                           recordCount: _visibleRecordCount(
                                             photos.length,
-                                            evidence.length,
+                                            evidence,
                                           ),
                                           onSelect:
                                               _photoBatchBusy ||
@@ -606,10 +606,17 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
     );
   }
 
-  int _visibleRecordCount(int photoCount, int evidenceCount) {
+  int _visibleRecordCount(int photoCount, List<EvidenceEntry> evidence) {
+    final evidenceCount = evidence.length;
     final expenseCount = _directProjectExpenses.length;
     if (_section == _ProjectDetailSection.photos) return photoCount;
     if (_section == _ProjectDetailSection.ledger) {
+      if (_pendingOnly) {
+        final remaining = evidence
+            .where((e) => e.status != EvidenceEntryStatus.reimbursed)
+            .length;
+        if (remaining > 0) return remaining;
+      }
       return expenseCount + evidenceCount;
     }
     final counts = {
@@ -1547,6 +1554,8 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
     );
   }
 
+  bool _pendingOnly = false;
+
   // Optional expense and evidence ledger.
   Widget _buildExpensesTab(
     ThemeData theme,
@@ -1566,6 +1575,7 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
     final pending = projectEvidence
         .where((e) => e.status != EvidenceEntryStatus.reimbursed)
         .length;
+    final filtered = _pendingOnly && pending > 0;
     final rows = <Object>[
       _ledgerSurface(
         theme,
@@ -1599,15 +1609,33 @@ class _ProjectDetailViewState extends State<ProjectDetailView> {
           ],
         ),
       ),
-      if (expenses.isNotEmpty) '支出明细',
-      ...expenses,
-      if (projectEvidence.isNotEmpty) '凭证与报销',
-      ...projectEvidence,
+      if (pending > 0)
+        Align(
+          alignment: Alignment.centerLeft,
+          child: FilterChip(
+            selected: filtered,
+            label: Text(filtered ? '显示全部账目' : '只看待报销 · $pending'),
+            onSelected: (value) => setState(() => _pendingOnly = value),
+          ),
+        ),
+      if (filtered) ...[
+        '待报销凭证',
+        ...projectEvidence.where(
+          (item) => item.status != EvidenceEntryStatus.reimbursed,
+        ),
+      ] else ...[
+        if (expenses.isNotEmpty) '支出明细',
+        ...expenses,
+        if (projectEvidence.isNotEmpty) '凭证与报销',
+        ...projectEvidence,
+      ],
     ];
     return RefreshIndicator(
       onRefresh: _refreshRecords,
       child: ListView.separated(
-        key: const PageStorageKey('project-ledger'),
+        key: filtered
+            ? const PageStorageKey('project-pending')
+            : const PageStorageKey('project-ledger'),
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
         itemCount: rows.length,

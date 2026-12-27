@@ -838,6 +838,13 @@ void main() {
       expect(find.text('¥200.00'), findsNWidgets(2));
       expect(find.text('USD 30.00'), findsNWidgets(2));
       expect(find.textContaining('2 笔支出 · 2 份凭证 · 1 份未报销'), findsOneWidget);
+      await tester.tap(find.text('只看待报销 · 1'));
+      await tester.pumpAndSettle();
+      expect(find.text('待报销凭证'), findsOneWidget);
+      expect(find.text('支出明细'), findsNothing);
+      expect(find.text('已报销'), findsNothing);
+      await tester.tap(find.text('显示全部账目'));
+      await tester.pumpAndSettle();
       await tester.drag(
         find.byKey(const PageStorageKey('project-ledger')),
         const Offset(0, -450),

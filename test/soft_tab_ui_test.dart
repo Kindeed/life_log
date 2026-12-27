@@ -79,6 +79,10 @@ void main() {
         serviceLocator<TabsController>().goToProject();
         await tester.pumpWidget(_harness(dark: dark, scale: 2));
         await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('全部支出汇总'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('全部支出汇总'));
+        await tester.pumpAndSettle();
         expect(find.text('¥10.00\nJPY 700.5\nUSD 12.345'), findsOneWidget);
         await tester.scrollUntilVisible(
           find.text('支出 USD 12.345'),
@@ -458,8 +462,8 @@ void main() {
               }
               if (entry.key == 'project') {
                 final summary = find.ancestor(
-                  of: find.text('项目支出'),
-                  matching: find.byType(AppCard),
+                  of: find.text('全部支出汇总'),
+                  matching: find.byType(ExpansionTile),
                 );
                 final search = find.byType(AppTextField).first;
                 expect(
@@ -553,6 +557,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(inner.pixels, offset);
       expect(position.hasPixels, isTrue);
+      inner.jumpTo(0);
+      await tester.pumpAndSettle();
       final queryField = find
           .descendant(of: scroll, matching: find.byType(TextFormField))
           .first;

@@ -1183,3 +1183,10 @@ large-text layout coverage. Work/more light and dark screens were rendered with
 local test fonts and visually inspected. Debug APK built successfully. No device
 installation or on-device font/keyboard verification was performed. No database,
 sync protocol, dependency, cloud configuration or local photo behavior changed.
+
+## 1.4.44 项目体验版
+
+- UI-PROJECT-SORT-SCOPE 已调整。明确最近照片、照片数和同时间按名称排序。全量支出折叠，标明搜索不改变汇总。
+- UI-LEDGER-PENDING 已调整。项目账目中可直接筛出未报销凭证，沿用原有统计口径，不改凭证状态。
+- UI-PROJECT-NAMES 待处理。同名项目仍沿用原有按名称汇总逻辑，暂不拆分历史账目。
+- UI-PROJECT-RETURN 搜索区滚出可见区域后，返回测试找不到输入框。由页面持有输入控制器，并分别检查滚动位置和回到顶部后的查询。

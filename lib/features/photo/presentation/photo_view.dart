@@ -43,6 +43,7 @@ class _PhotoViewState extends State<PhotoView> {
   late final ExpenseRecordCubit expenseCubit;
   late final ProjectCubit projectCubit;
   late final PhotoCubit photoCubit;
+  late final TextEditingController _search;
 
   @override
   void initState() {
@@ -51,6 +52,7 @@ class _PhotoViewState extends State<PhotoView> {
     expenseCubit = serviceLocator<ExpenseRecordCubit>()..start();
     projectCubit = serviceLocator<ProjectCubit>()..start();
     photoCubit = serviceLocator<PhotoCubit>()..start();
+    _search = TextEditingController(text: photoCubit.state.searchQuery);
   }
 
   @override
@@ -58,6 +60,7 @@ class _PhotoViewState extends State<PhotoView> {
     evidenceCubit.close();
     expenseCubit.close();
     projectCubit.close();
+    _search.dispose();
     photoCubit.close();
     super.dispose();
   }
@@ -174,6 +177,11 @@ class _PhotoViewState extends State<PhotoView> {
                                     SliverToBoxAdapter(
                                       child: ConstrainedPage(
                                         child: _ProjectOverview(
+                                          controller: _search,
+                                          matches: projects.length,
+                                          searching: photoState.searchQuery
+                                              .trim()
+                                              .isNotEmpty,
                                           photoCount:
                                               photoState.totalPhotoCount,
                                           projectCount: projectCount,
@@ -386,11 +394,12 @@ class _PhotoViewState extends State<PhotoView> {
 
     switch (sortMode) {
       case PhotoProjectSortMode.recent:
-        summaries.sort(
-          (a, b) => (b.latestPhoto?.createdAt ?? DateTime(0)).compareTo(
+        summaries.sort((a, b) {
+          final byDate = (b.latestPhoto?.createdAt ?? DateTime(0)).compareTo(
             a.latestPhoto?.createdAt ?? DateTime(0),
-          ),
-        );
+          );
+          return byDate == 0 ? a.name.compareTo(b.name) : byDate;
+        });
         break;
       case PhotoProjectSortMode.count:
         summaries.sort((a, b) {
@@ -408,6 +417,9 @@ class _PhotoViewState extends State<PhotoView> {
 }
 
 class _ProjectOverview extends StatelessWidget {
+  final TextEditingController controller;
+  final int matches;
+  final bool searching;
   final int projectCount;
   final int photoCount;
   final List<ExpenseRecordEntry> expenseRecords;
@@ -418,6 +430,9 @@ class _ProjectOverview extends StatelessWidget {
   final ValueChanged<PhotoProjectSortMode> onSortModeChanged;
 
   const _ProjectOverview({
+    required this.controller,
+    required this.matches,
+    required this.searching,
     required this.projectCount,
     required this.photoCount,
     required this.expenseRecords,
@@ -435,48 +450,8 @@ class _ProjectOverview extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          AppCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '项目支出',
-                  style: Theme.of(
-                    context,
-                  ).textTheme.bodyMedium?.copyWith(color: textSecondary),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  formatMoneyTotals(
-                    expenseRecords.totalAmountsByCurrency,
-                    separator: '\n',
-                  ),
-                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Wrap(
-                  spacing: 20,
-                  runSpacing: 8,
-                  children: [
-                    Text(
-                      '$projectCount 个项目',
-                      style: Theme.of(context).textTheme.bodyMedium,
-                    ),
-                    Text(
-                      '$photoCount 张照片',
-                      style: Theme.of(
-                        context,
-                      ).textTheme.bodyMedium?.copyWith(color: textSecondary),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          SizedBox(height: 12.h),
           AppTextField(
+            controller: controller,
             onChanged: onSearchChanged,
             hintText: "搜索项目",
             prefixIcon: Icon(Icons.search_rounded, color: textSecondary),
@@ -489,12 +464,12 @@ class _ProjectOverview extends StatelessWidget {
             items: const [
               AppFilterChipItem(
                 value: PhotoProjectSortMode.recent,
-                label: "最近",
+                label: "最近照片",
                 icon: Icons.schedule_rounded,
               ),
               AppFilterChipItem(
                 value: PhotoProjectSortMode.count,
-                label: "数量",
+                label: "照片数",
                 icon: Icons.photo_library_rounded,
               ),
               AppFilterChipItem(
@@ -502,6 +477,49 @@ class _ProjectOverview extends StatelessWidget {
                 label: "名称",
                 icon: Icons.sort_by_alpha_rounded,
               ),
+            ],
+          ),
+
+          const SizedBox(height: 8),
+          if (searching)
+            Text(
+              '匹配 $matches 项',
+              style: Theme.of(context).textTheme.labelLarge,
+            ),
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            shape: const Border(),
+            collapsedShape: const Border(),
+            leading: Icon(
+              Icons.account_balance_wallet_outlined,
+              color: semantic.expense,
+            ),
+            title: Text(
+              '全部支出汇总',
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            children: [
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  formatMoneyTotals(
+                    expenseRecords.totalAmountsByCurrency,
+                    separator: '\n',
+                  ),
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '$projectCount 个项目 · $photoCount 张照片 · 不随搜索变化',
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodySmall?.copyWith(color: textSecondary),
+                ),
+              ),
+              const SizedBox(height: 12),
             ],
           ),
         ],
@@ -611,16 +629,18 @@ class _ProjectCard extends StatelessWidget {
                   spacing: 6.w,
                   runSpacing: 6.h,
                   children: [
-                    AppPill(
-                      icon: Icons.photo_outlined,
-                      label: "${summary.photoCount} 张",
-                      color: semantic.project,
-                    ),
-                    AppPill(
-                      icon: Icons.receipt_long_rounded,
-                      label: "${evidenceItems.length} 份",
-                      color: semantic.expense,
-                    ),
+                    if (summary.photoCount > 0)
+                      AppPill(
+                        icon: Icons.photo_outlined,
+                        label: "${summary.photoCount} 张",
+                        color: semantic.project,
+                      ),
+                    if (evidenceItems.isNotEmpty)
+                      AppPill(
+                        icon: Icons.receipt_long_rounded,
+                        label: "${evidenceItems.length} 份",
+                        color: semantic.expense,
+                      ),
                     for (final amount in pendingAmounts.entries)
                       if (amount.value > 0)
                         AppPill(
@@ -637,11 +657,12 @@ class _ProjectCard extends StatelessWidget {
                               '支出 ${formatMoney(amount.value, currency: amount.key)}',
                           color: semantic.expense,
                         ),
-                    AppPill(
-                      icon: Icons.devices_rounded,
-                      label: "${summary.deviceCount} 台",
-                      color: semantic.stats,
-                    ),
+                    if (summary.deviceCount > 0)
+                      AppPill(
+                        icon: Icons.devices_rounded,
+                        label: "${summary.deviceCount} 台",
+                        color: semantic.stats,
+                      ),
                     if (summary.untitledCount > 0)
                       AppPill(
                         icon: Icons.edit_note_rounded,
@@ -681,8 +702,8 @@ class _ProjectCover extends StatelessWidget {
         .ceil();
 
     return SizedBox(
-      width: 98.w,
-      height: 98.w,
+      width: photos.isEmpty ? 52.w : 88.w,
+      height: photos.isEmpty ? 52.w : 88.w,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(AppRadius.lg),
         child: photos.isEmpty
