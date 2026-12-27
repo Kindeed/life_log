@@ -70,7 +70,6 @@ jobs:
       - name: Install dependencies
         run: |
           sed -i 's|https://pub.flutter-io.cn|https://pub.dev|g' pubspec.lock
-          sed -i 's|https://storage.flutter-io.cn/download.flutter.io|https://storage.googleapis.com/download.flutter.io|g' android/settings.gradle.kts
           flutter pub get --enforce-lockfile
 
       - name: Check formatting
