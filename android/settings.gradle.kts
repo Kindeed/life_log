@@ -22,7 +22,7 @@ pluginManagement {
         google()
         mavenCentral()
         gradlePluginPortal()
-        maven { url = uri("https://storage.flutter-io.cn/download.flutter.io") }
+        maven { url = uri(if (System.getenv("GITHUB_ACTIONS") == "true") "https://storage.googleapis.com/download.flutter.io" else "https://storage.flutter-io.cn/download.flutter.io") }
         maven { url = uri("https://maven.aliyun.com/repository/google") }
         maven { url = uri("https://maven.aliyun.com/repository/public") }
         maven { url = uri("https://maven.aliyun.com/repository/gradle-plugin") }
@@ -40,7 +40,7 @@ plugins {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
     repositories {
-        maven { url = uri("https://storage.flutter-io.cn/download.flutter.io") }
+        maven { url = uri(if (System.getenv("GITHUB_ACTIONS") == "true") "https://storage.googleapis.com/download.flutter.io" else "https://storage.flutter-io.cn/download.flutter.io") }
         google()
         mavenCentral()
         maven { url = uri("https://maven.aliyun.com/repository/google") }

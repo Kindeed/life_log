@@ -1193,3 +1193,4 @@ sync protocol, dependency, cloud configuration or local photo behavior changed.
 - CI-PREVIEW-FLUTTER 体验构建 52043020935 的 Flutter 镜像多次返回 522。仅在体验分支 CI 使用上游源，保留锁定版本和校验值。
 - CI-PREVIEW-SDK 构建 52043468382 的浮动 stable 要求改变 12 个依赖。体验构建使用本地通过验证的 3.47.7，继续强制校验锁文件。
 - CI-PREVIEW-GRADLE 构建 52043741816 中 Gradle 独立指定的镜像也返回 522。仅在体验构建工作区替换为 Flutter 上游 Maven 仓库。
+- CI-PREVIEW-GRADLE 更新。52045164796 暴露字符串替换与仓库优先级测试冲突。改为 Gradle 按 GitHub Actions 环境选择上游，本地镜像保持原样，补测两者优先级。

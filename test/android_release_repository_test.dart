@@ -31,10 +31,15 @@ void main() {
       final flutterStorage = source.indexOf(
         'https://storage.flutter-io.cn/download.flutter.io',
       );
+      final upstream = source.indexOf(
+        'https://storage.googleapis.com/download.flutter.io',
+      );
       final aliyunPublic = source.indexOf(
         'https://maven.aliyun.com/repository/public',
       );
 
+      expect(upstream, isNonNegative);
+      expect(upstream, lessThan(aliyunPublic));
       expect(
         flutterStorage,
         isNonNegative,
