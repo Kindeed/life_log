@@ -1190,3 +1190,4 @@ sync protocol, dependency, cloud configuration or local photo behavior changed.
 - UI-LEDGER-PENDING 已调整。项目账目中可直接筛出未报销凭证，沿用原有统计口径，不改凭证状态。
 - UI-PROJECT-NAMES 待处理。同名项目仍沿用原有按名称汇总逻辑，暂不拆分历史账目。
 - UI-PROJECT-RETURN 搜索区滚出可见区域后，返回测试找不到输入框。由页面持有输入控制器，并分别检查滚动位置和回到顶部后的查询。
+- CI-PREVIEW-FLUTTER 体验构建 52043020935 的 Flutter 镜像多次返回 522。仅在体验分支 CI 使用上游源，保留锁定版本和校验值。
